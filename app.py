@@ -21,31 +21,53 @@ DEGREE_PROGRAMS = [
     "PhD Data Science", "PhD Artificial Intelligence", "PhD Cybersecurity"
 ]
 
-# Alphabetical list of common courses
+# COMPUTING DOMAIN COURSES ONLY (Based on HEC/NCEAC Curriculum [citation:8][citation:12])
 COURSE_NAMES = sorted([
-    "Artificial Intelligence",
-    "Calculus I",
-    "Calculus II",
-    "Computer Networks",
-    "Computer Organization",
+    # Computing Core
+    "Programming Fundamentals", 
+    "Object Oriented Programming", 
     "Data Structures and Algorithms",
-    "Database Systems",
-    "Digital Logic Design",
-    "Discrete Mathematics",
-    "Distributed Systems",
-    "Human-Computer Interaction",
-    "Linear Algebra",
-    "Machine Learning",
-    "Object Oriented Programming",
-    "Operating Systems",
-    "Probability and Statistics",
-    "Programming Fundamentals",
-    "Software Design and Architecture",
-    "Software Engineering",
-    "Theory of Computation",
-    "Web Development"
+    "Digital Logic Design", 
+    "Database Systems", 
+    "Computer Networks", 
+    "Artificial Intelligence", 
+    "Computer Organization and Assembly Language", 
+    "Operating Systems", 
+    "Software Engineering", 
+    "Information Security", 
+    "Design and Analysis of Algorithms",
+    "Final Year Project I", 
+    "Final Year Project II",
+    
+    # Domain Core
+    "Theory of Automata", 
+    "Advanced Database Management Systems", 
+    "Human Computer Interaction", 
+    "Computer Architecture", 
+    "Compiler Construction", 
+    "Parallel and Distributed Computing",
+    
+    # Domain Electives / Specializations (AI, Data Science, Cyber, etc. [citation:1][citation:2][citation:10])
+    "Cloud Computing", 
+    "Cyber Security", 
+    "Machine Learning", 
+    "Deep Learning", 
+    "Data Mining and Data Warehousing", 
+    "Big Data Analytics",
+    "Web Engineering", 
+    "Mobile Application Development", 
+    "Computer Graphics", 
+    "Software Project Management",
+    "Software Quality Assurance", 
+    "Internet of Things", 
+    "Blockchain Technologies", 
+    "Quantum Computing", 
+    "Network Infrastructure",
+    "Digital Image Processing", 
+    "Web Technologies",
+    "Theory of Programming Languages",
+    "Numerical Computing"
 ])
-# Add an "Other" option so users can type a custom course if it's not in the list
 COURSE_NAMES.append("Other / Not Listed")
 
 # ============================================================
@@ -135,7 +157,6 @@ def get_submission_count(username):
         if len(records) <= 1:
             return 0
         
-        # Count rows where the username matches (last column index)
         count = 0
         for row in records[1:]:
             if len(row) > 0 and row[-1].strip().lower() == username.strip().lower():
@@ -196,7 +217,6 @@ def check_duplicate(student_id, course_name):
 
         for row in records[1:]:
             if len(row) > 6:
-                # row[1] is Student_ID, row[6] is Course_Taken
                 if row[1].strip().lower() == student_id.strip().lower() and row[6].strip().lower() == course_name.strip().lower():
                     return True
         return False
@@ -304,16 +324,13 @@ with col1:
 with col2:
     university = st.text_input("University / Institute", key="input_university")
     
-    # CHANGED: Degree Program Dropdown
     degree = st.selectbox("Degree Program", DEGREE_PROGRAMS, key="input_degree")
     
     year = st.selectbox("Academic Year", [1, 2, 3, 4, 5, "MS", "PhD"], key="input_year")
     gpa = st.number_input("Cumulative GPA (on a 4.0 scale)", min_value=0.0, max_value=4.0, step=0.01, key="input_gpa")
     
-    # CHANGED: Course Name Dropdown
     course_choice = st.selectbox("Course Name", COURSE_NAMES, key="input_course_taken")
     
-    # Logic for "Other / Not Listed"
     if course_choice == "Other / Not Listed":
         course_taken = st.text_input("Specify Course Name", placeholder="e.g., Quantum Computing", key="input_custom_course")
         if course_taken and len(course_taken.strip()) < MIN_COURSE_LENGTH:
