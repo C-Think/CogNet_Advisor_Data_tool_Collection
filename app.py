@@ -2,7 +2,10 @@ import streamlit as st
 import datetime
 import gspread
 import pandas as pd
+import time
+import random
 from oauth2client.service_account import ServiceAccountCredentials
+from gspread import BackoffClient  # <--- Imported to handle API quotas
 
 # ============================================================
 # CONFIGURATION
@@ -21,7 +24,7 @@ DEGREE_PROGRAMS = [
     "PhD Data Science", "PhD Artificial Intelligence", "PhD Cybersecurity"
 ]
 
-# COMPUTING DOMAIN COURSES ONLY (Based on HEC/NCEAC Curriculum [citation:8][citation:12])
+# COMPUTING DOMAIN COURSES ONLY (Based on HEC/NCEAC Curriculum)
 COURSE_NAMES = sorted([
     # Computing Core
     "Programming Fundamentals", 
@@ -47,7 +50,7 @@ COURSE_NAMES = sorted([
     "Compiler Construction", 
     "Parallel and Distributed Computing",
     
-    # Domain Electives / Specializations (AI, Data Science, Cyber, etc. [citation:1][citation:2][citation:10])
+    # Domain Electives / Specializations
     "Cloud Computing", 
     "Cyber Security", 
     "Machine Learning", 
@@ -141,8 +144,12 @@ def compute_profile(answers):
     }
 
 
-def get_submission_count(username):
-    """Return the number of times this username has submitted."""
+# ============================================================
+# GOOGLE SHEETS API SETUP (FIXED FOR 429 QUOTA ERRORS)
+# ============================================================
+@st.cache_resource
+def get_gc():
+    """Creates a single, cached Google Sheets client using BackoffClient to handle rate limits."""
     try:
         scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
         if "google_credentials" in st.secrets:
@@ -150,7 +157,21 @@ def get_submission_count(username):
         else:
             creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
 
-        client = gspread.authorize(creds)
+        # The BackoffClient automatically sleeps and retries when 429 errors occur!
+        client = gspread.authorize(creds, client_factory=BackoffClient)
+        return client
+    except Exception as e:
+        st.error(f"Failed to connect to Google Sheets: {e}")
+        return None
+
+
+def get_submission_count(username):
+    """Return the number of times this username has submitted."""
+    try:
+        client = get_gc()
+        if client is None:
+            return 0
+        
         sheet = client.open("CogNet_Advisory_Data").sheet1
         records = sheet.get_all_values()
 
@@ -169,13 +190,10 @@ def get_submission_count(username):
 def get_user_history_dataframe(username):
     """Fetch all rows from Google Sheets for a specific username and return a Pandas DataFrame."""
     try:
-        scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-        if "google_credentials" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(st.secrets["google_credentials"], scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-
-        client = gspread.authorize(creds)
+        client = get_gc()
+        if client is None:
+            return pd.DataFrame()
+            
         sheet = client.open("CogNet_Advisory_Data").sheet1
         records = sheet.get_all_values()
 
@@ -202,13 +220,10 @@ def get_user_history_dataframe(username):
 def check_duplicate(student_id, course_name):
     """Check if this student has already submitted this course."""
     try:
-        scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-        if "google_credentials" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(st.secrets["google_credentials"], scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-
-        client = gspread.authorize(creds)
+        client = get_gc()
+        if client is None:
+            return False
+            
         sheet = client.open("CogNet_Advisory_Data").sheet1
         records = sheet.get_all_values()
 
@@ -252,13 +267,10 @@ def convert_grade(grade_input, grade_format):
 def save_to_gsheet(student_data):
     """Save student data to Google Sheets with headers."""
     try:
-        scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-        if "google_credentials" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(st.secrets["google_credentials"], scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-
-        client = gspread.authorize(creds)
+        client = get_gc()
+        if client is None:
+            return False
+            
         sheet = client.open("CogNet_Advisory_Data").sheet1
 
         records = sheet.get_all_values()
@@ -317,9 +329,11 @@ with col1:
     name = st.text_input("Student Name / Unique ID", placeholder="e.g., Student_001", key="input_name")
     username = st.text_input("Username (for tracking your responses)", placeholder="e.g., johndoe123", key="input_username")
     
+    # CHANGED: Only call the API when the button is clicked to prevent quota errors
     if username:
-        count = get_submission_count(username)
-        st.caption(f"ℹ️ This username has submitted **{count}** response(s) so far.")
+        if st.button("Check My Submission Count", key="check_count_btn"):
+            count = get_submission_count(username)
+            st.caption(f"ℹ️ This username has submitted **{count}** response(s) so far.")
 
 with col2:
     university = st.text_input("University / Institute", key="input_university")
@@ -522,6 +536,9 @@ with col_action1:
     submit_disabled = (not all_answered) or (not course_valid)
     
     if st.button("Submit Response", type="primary", use_container_width=True, disabled=submit_disabled):
+        # Brief pause to avoid instant 429 errors if they clicked multiple buttons
+        time.sleep(0.5)
+        
         if check_duplicate(name, course_taken):
             st.error(f"🚫 Duplicate entry: You have already submitted a response for '{course_taken}' under student ID '{name}'.")
             st.info("If you are taking multiple courses, complete this survey separately for each course.")
