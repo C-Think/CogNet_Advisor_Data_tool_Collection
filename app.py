@@ -10,6 +10,45 @@ from oauth2client.service_account import ServiceAccountCredentials
 MIN_COURSE_LENGTH = 4  # Prevents acronyms like "OOP", "AI", "ML" from being submitted.
 
 # ============================================================
+# DROPDOWN LISTS
+# ============================================================
+DEGREE_PROGRAMS = [
+    "BS Computer Science", "BS Software Engineering", "BS Information Technology",
+    "BS Data Science", "BS Artificial Intelligence", "BS Cybersecurity",
+    "MS Computer Science", "MS Software Engineering", "MS Information Technology",
+    "MS Data Science", "MS Artificial Intelligence", "MS Cybersecurity",
+    "PhD Computer Science", "PhD Software Engineering", "PhD Information Technology",
+    "PhD Data Science", "PhD Artificial Intelligence", "PhD Cybersecurity"
+]
+
+# Alphabetical list of common courses
+COURSE_NAMES = sorted([
+    "Artificial Intelligence",
+    "Calculus I",
+    "Calculus II",
+    "Computer Networks",
+    "Computer Organization",
+    "Data Structures and Algorithms",
+    "Database Systems",
+    "Digital Logic Design",
+    "Discrete Mathematics",
+    "Distributed Systems",
+    "Human-Computer Interaction",
+    "Linear Algebra",
+    "Machine Learning",
+    "Object Oriented Programming",
+    "Operating Systems",
+    "Probability and Statistics",
+    "Programming Fundamentals",
+    "Software Design and Architecture",
+    "Software Engineering",
+    "Theory of Computation",
+    "Web Development"
+])
+# Add an "Other" option so users can type a custom course if it's not in the list
+COURSE_NAMES.append("Other / Not Listed")
+
+# ============================================================
 # FSLSM QUESTION BANK (44 items - COMPLETE)
 # ============================================================
 
@@ -125,11 +164,9 @@ def get_user_history_dataframe(username):
         headers = records[0]
         data_rows = records[1:]
         
-        # Filter rows where the last column matches the username
         filtered_rows = []
         for row in data_rows:
             if len(row) > 0 and row[-1].strip().lower() == username.strip().lower():
-                # Ensure row length matches headers to avoid pandas errors
                 if len(row) < len(headers):
                     row = row + [''] * (len(headers) - len(row))
                 filtered_rows.append(row[:len(headers)])
@@ -158,7 +195,7 @@ def check_duplicate(student_id, course_name):
             return False
 
         for row in records[1:]:
-            if len(row) > 6: # Ensure columns exist
+            if len(row) > 6:
                 # row[1] is Student_ID, row[6] is Course_Taken
                 if row[1].strip().lower() == student_id.strip().lower() and row[6].strip().lower() == course_name.strip().lower():
                     return True
@@ -204,10 +241,8 @@ def save_to_gsheet(student_data):
         client = gspread.authorize(creds)
         sheet = client.open("CogNet_Advisory_Data").sheet1
 
-        # Check if sheet is empty (no headers)
         records = sheet.get_all_values()
         if len(records) == 0:
-            # Write headers (Appended Username at the end)
             headers = [
                 "Timestamp", "Student_ID", "University", "Degree", "Year",
                 "GPA", "Course_Taken", "Visual", "Sensing", "Active", "Global",
@@ -216,7 +251,6 @@ def save_to_gsheet(student_data):
             ]
             sheet.append_row(headers)
 
-        # Write data row
         row = [
             datetime.datetime.now().isoformat(),
             student_data["name"],
@@ -263,23 +297,31 @@ with col1:
     name = st.text_input("Student Name / Unique ID", placeholder="e.g., Student_001", key="input_name")
     username = st.text_input("Username (for tracking your responses)", placeholder="e.g., johndoe123", key="input_username")
     
-    # Show student's submission count in real-time
     if username:
         count = get_submission_count(username)
         st.caption(f"ℹ️ This username has submitted **{count}** response(s) so far.")
 
 with col2:
     university = st.text_input("University / Institute", key="input_university")
-    degree = st.text_input("Degree Program", placeholder="e.g., BS Computer Science", key="input_degree")
+    
+    # CHANGED: Degree Program Dropdown
+    degree = st.selectbox("Degree Program", DEGREE_PROGRAMS, key="input_degree")
+    
     year = st.selectbox("Academic Year", [1, 2, 3, 4, 5, "MS", "PhD"], key="input_year")
     gpa = st.number_input("Cumulative GPA (on a 4.0 scale)", min_value=0.0, max_value=4.0, step=0.01, key="input_gpa")
     
-    course_taken = st.text_input("Course Name", placeholder="e.g., Object Oriented Programming", key="input_course_taken")
+    # CHANGED: Course Name Dropdown
+    course_choice = st.selectbox("Course Name", COURSE_NAMES, key="input_course_taken")
     
-    # Minimum Course Name Length Validation
-    if course_taken and len(course_taken.strip()) < MIN_COURSE_LENGTH:
-        st.warning(f"⚠️ Course name must be at least **{MIN_COURSE_LENGTH}** characters. (e.g., 'Object Oriented Programming')")
-        st.caption("Acronyms like 'OOP' are not allowed to ensure data clarity.")
+    # Logic for "Other / Not Listed"
+    if course_choice == "Other / Not Listed":
+        course_taken = st.text_input("Specify Course Name", placeholder="e.g., Quantum Computing", key="input_custom_course")
+        if course_taken and len(course_taken.strip()) < MIN_COURSE_LENGTH:
+            st.warning(f"⚠️ Custom course name must be at least **{MIN_COURSE_LENGTH}** characters. Acronyms like 'OOP' are not allowed.")
+        if not course_taken:
+            course_taken = ""
+    else:
+        course_taken = course_choice
 
 # --- Course Content Rating ---
 st.subheader("Course Content Assessment")
@@ -290,42 +332,21 @@ col_rating1, col_rating2, col_rating3 = st.columns(3)
 with col_rating1:
     st.markdown("**Visual Content**")
     st.caption("Diagrams, charts, images, animations")
-    c_vis_raw = st.slider(
-        "Visual Content (%)",
-        min_value=0,
-        max_value=100,
-        value=56,  # Starts at 56 per your request
-        step=5,
-        key="c_vis_slider"
-    )
+    c_vis_raw = st.slider("Visual Content (%)", min_value=0, max_value=100, value=56, step=5, key="c_vis_slider")
     c_vis = c_vis_raw / 100.0
     st.caption(f"Normalized: {c_vis:.2f}")
 
 with col_rating2:
     st.markdown("**Practical Content**")
     st.caption("Hands-on, lab, programming, projects")
-    c_prac_raw = st.slider(
-        "Practical Content (%)",
-        min_value=0,
-        max_value=100,
-        value=50,
-        step=5,
-        key="c_prac_slider"
-    )
+    c_prac_raw = st.slider("Practical Content (%)", min_value=0, max_value=100, value=50, step=5, key="c_prac_slider")
     c_prac = c_prac_raw / 100.0
     st.caption(f"Normalized: {c_prac:.2f}")
 
 with col_rating3:
     st.markdown("**Structure/Organization**")
     st.caption("Clear weekly plan, learning objectives")
-    c_struct_raw = st.slider(
-        "Structure/Organization (%)",
-        min_value=0,
-        max_value=100,
-        value=50,
-        step=5,
-        key="c_struct_slider"
-    )
+    c_struct_raw = st.slider("Structure/Organization (%)", min_value=0, max_value=100, value=50, step=5, key="c_struct_slider")
     c_struct = c_struct_raw / 100.0
     st.caption(f"Normalized: {c_struct:.2f}")
 
@@ -333,25 +354,13 @@ with col_rating3:
 st.subheader("Final Grade")
 st.caption("Please enter your grade in one of the formats below. If your semester has not ended, enter 0.00.")
 
-grade_format = st.selectbox(
-    "Select your grade format:",
-    ["Percentage (0-100%)", "4.0 GPA Scale", "Letter Grade (A, B, C, etc.)"],
-    key="grade_format"
-)
+grade_format = st.selectbox("Select your grade format:", ["Percentage (0-100%)", "4.0 GPA Scale", "Letter Grade (A, B, C, etc.)"], key="grade_format")
 
-# Initialize variables
 grade_input = None
 normalized_grade = 0.0
 
 if grade_format == "4.0 GPA Scale":
-    grade_input = st.number_input(
-        "Your GPA (0.00 - 4.00)",
-        min_value=0.0,
-        max_value=4.0,
-        step=0.01,
-        value=0.0,
-        key="grade_input_num"
-    )
+    grade_input = st.number_input("Your GPA (0.00 - 4.00)", min_value=0.0, max_value=4.0, step=0.01, value=0.0, key="grade_input_num")
     normalized_grade = grade_input / 4.0
     if grade_input > 0:
         st.success(f"Your grade has been converted to: **{normalized_grade:.3f}** (0-1 scale)")
@@ -359,27 +368,15 @@ if grade_format == "4.0 GPA Scale":
         st.info("Enter 0.00 if the semester has not ended yet.")
 
 elif grade_format == "Percentage (0-100%)":
-    grade_input = st.number_input(
-        "Your Percentage (0 - 100)",
-        min_value=0.0,
-        max_value=100.0,
-        step=0.5,
-        value=0.0,
-        key="grade_input_num"
-    )
+    grade_input = st.number_input("Your Percentage (0 - 100)", min_value=0.0, max_value=100.0, step=0.5, value=0.0, key="grade_input_num")
     normalized_grade = grade_input / 100.0
     if grade_input > 0:
         st.success(f"Your grade has been converted to: **{normalized_grade:.3f}** (0-1 scale)")
     else:
         st.info("Enter 0.00 if the semester has not ended yet.")
 
-else:  # Letter Grade
-    grade_input = st.text_input(
-        "Your Letter Grade",
-        placeholder="e.g., A, B+, C-",
-        value="",
-        key="grade_input_letter"
-    )
+else:
+    grade_input = st.text_input("Your Letter Grade", placeholder="e.g., A, B+, C-", value="", key="grade_input_letter")
     if grade_input:
         normalized_grade = convert_grade(grade_input, grade_format)
         if normalized_grade > 0:
@@ -398,7 +395,6 @@ if not name or not course_taken:
 st.subheader("Learning Style Preferences (44 Questions)")
 st.markdown("Please answer all questions. Choose the option **(a)** or **(b)** that best describes you.")
 
-# Initialize session state for answers
 if "answers" not in st.session_state:
     st.session_state.answers = []
 if "submitted" not in st.session_state:
@@ -406,21 +402,18 @@ if "submitted" not in st.session_state:
 if "profile" not in st.session_state:
     st.session_state.profile = None
 
-# --- Handle submitted state with "Submit Another Response" button ---
 if st.session_state.submitted:
     st.success("Your responses have been saved successfully. Thank you for contributing to our research!")
     st.info("If you are taking another course, you can submit another response.")
     
     if st.button("Submit Another Response", type="primary"):
-        # Reset session states
         st.session_state.submitted = False
         st.session_state.answers = []
         st.session_state.profile = None
         
-        # Reset specific widget keys so they truly go back to defaults
         widget_keys_to_clear = [
             "input_name", "input_username", "input_university", "input_degree", 
-            "input_year", "input_gpa", "input_course_taken", 
+            "input_year", "input_gpa", "input_course_taken", "input_custom_course",
             "c_vis_slider", "c_prac_slider", "c_struct_slider", 
             "grade_format", "grade_input_num", "grade_input_letter"
         ]
@@ -428,7 +421,6 @@ if st.session_state.submitted:
             if key in st.session_state:
                 del st.session_state[key]
             
-        # Clear radio buttons
         keys_to_remove = [k for k in st.session_state.keys() if k.startswith('q_')]
         for k in keys_to_remove:
             del st.session_state[k]
@@ -437,7 +429,6 @@ if st.session_state.submitted:
     
     st.stop()
 
-# Display all questions
 answers = []
 for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
     clean_q = q_text.replace("(a)", "").replace("(b)", "").strip()
@@ -445,7 +436,6 @@ for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
     choice_a = "(a) " + parts[0].strip()
     choice_b = "(b) " + parts[1].strip()
     
-    # Use a unique key for each question
     choice = st.radio(
         f"**Question {i+1}. {clean_q}**",
         [choice_a, choice_b],
@@ -454,14 +444,12 @@ for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
     )
     answers.append(choice)
 
-# Check if all questions are answered
 all_answered = all(a is not None for a in answers)
 course_valid = len(course_taken.strip()) >= MIN_COURSE_LENGTH
 
 if not all_answered:
     st.warning("Please answer all 44 questions before submitting.")
 else:
-    # Compute profile
     profile_answers = []
     for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
         choice = answers[i]
@@ -482,7 +470,6 @@ else:
     st.caption("Higher scores indicate a stronger preference for that learning style.")
     st.markdown("---")
 
-# Prepare student data (even if not all answered, we'll wait for submit)
 student_data = {
     "name": name,
     "username": username,
@@ -501,7 +488,6 @@ student_data = {
     "final_grade": normalized_grade
 }
 
-# Show summary before submission
 with st.expander("Review Your Responses Before Submitting"):
     st.write("**Course Ratings:**")
     st.write(f"- Visual Content: {c_vis_raw}% → Normalized: {c_vis:.2f}")
@@ -516,7 +502,6 @@ st.markdown("---")
 col_action1, col_action2, col_action3 = st.columns(3)
 
 with col_action1:
-    # The submit button will be grayed out if the course name is too short OR if questions are missing
     submit_disabled = (not all_answered) or (not course_valid)
     
     if st.button("Submit Response", type="primary", use_container_width=True, disabled=submit_disabled):
@@ -532,15 +517,13 @@ with col_action1:
 
 with col_action2:
     if st.button("Clear All Fields", type="secondary", use_container_width=True):
-        # Reset app states
         st.session_state.submitted = False
         st.session_state.answers = []
         st.session_state.profile = None
         
-        # Delete all widget keys
         widget_keys_to_clear = [
             "input_name", "input_username", "input_university", "input_degree", 
-            "input_year", "input_gpa", "input_course_taken", 
+            "input_year", "input_gpa", "input_course_taken", "input_custom_course",
             "c_vis_slider", "c_prac_slider", "c_struct_slider", 
             "grade_format", "grade_input_num", "grade_input_letter"
         ]
@@ -548,7 +531,6 @@ with col_action2:
             if key in st.session_state:
                 del st.session_state[key]
         
-        # Clear radio buttons
         keys_to_remove = [k for k in st.session_state.keys() if k.startswith('q_')]
         for k in keys_to_remove:
             del st.session_state[k]
@@ -556,7 +538,6 @@ with col_action2:
         st.rerun()
 
 with col_action3:
-    # Allow user to download ALL their historical responses (filtered by username)
     if username:
         user_history_df = get_user_history_dataframe(username)
         if not user_history_df.empty:
