@@ -3,14 +3,12 @@ import datetime
 import gspread
 import pandas as pd
 import time
-import random
 from oauth2client.service_account import ServiceAccountCredentials
-from gspread import BackoffClient  # <--- Imported to handle API quotas
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
-MIN_COURSE_LENGTH = 4  # Prevents acronyms like "OOP", "AI", "ML" from being submitted.
+MIN_COURSE_LENGTH = 4
 
 # ============================================================
 # DROPDOWN LISTS
@@ -24,52 +22,20 @@ DEGREE_PROGRAMS = [
     "PhD Data Science", "PhD Artificial Intelligence", "PhD Cybersecurity"
 ]
 
-# COMPUTING DOMAIN COURSES ONLY (Based on HEC/NCEAC Curriculum)
 COURSE_NAMES = sorted([
-    # Computing Core
-    "Programming Fundamentals", 
-    "Object Oriented Programming", 
-    "Data Structures and Algorithms",
-    "Digital Logic Design", 
-    "Database Systems", 
-    "Computer Networks", 
-    "Artificial Intelligence", 
-    "Computer Organization and Assembly Language", 
-    "Operating Systems", 
-    "Software Engineering", 
-    "Information Security", 
-    "Design and Analysis of Algorithms",
-    "Final Year Project I", 
-    "Final Year Project II",
-    
-    # Domain Core
-    "Theory of Automata", 
-    "Advanced Database Management Systems", 
-    "Human Computer Interaction", 
-    "Computer Architecture", 
-    "Compiler Construction", 
-    "Parallel and Distributed Computing",
-    
-    # Domain Electives / Specializations
-    "Cloud Computing", 
-    "Cyber Security", 
-    "Machine Learning", 
-    "Deep Learning", 
-    "Data Mining and Data Warehousing", 
-    "Big Data Analytics",
-    "Web Engineering", 
-    "Mobile Application Development", 
-    "Computer Graphics", 
-    "Software Project Management",
-    "Software Quality Assurance", 
-    "Internet of Things", 
-    "Blockchain Technologies", 
-    "Quantum Computing", 
-    "Network Infrastructure",
-    "Digital Image Processing", 
-    "Web Technologies",
-    "Theory of Programming Languages",
-    "Numerical Computing"
+    "Programming Fundamentals", "Object Oriented Programming", "Data Structures and Algorithms",
+    "Digital Logic Design", "Database Systems", "Computer Networks", "Artificial Intelligence", 
+    "Computer Organization and Assembly Language", "Operating Systems", "Software Engineering", 
+    "Information Security", "Design and Analysis of Algorithms", "Final Year Project I", 
+    "Final Year Project II", "Theory of Automata", "Advanced Database Management Systems", 
+    "Human Computer Interaction", "Computer Architecture", "Compiler Construction", 
+    "Parallel and Distributed Computing", "Cloud Computing", "Cyber Security", 
+    "Machine Learning", "Deep Learning", "Data Mining and Data Warehousing", 
+    "Big Data Analytics", "Web Engineering", "Mobile Application Development", 
+    "Computer Graphics", "Software Project Management", "Software Quality Assurance", 
+    "Internet of Things", "Blockchain Technologies", "Quantum Computing", 
+    "Network Infrastructure", "Digital Image Processing", "Web Technologies",
+    "Theory of Programming Languages", "Numerical Computing"
 ])
 COURSE_NAMES.append("Other / Not Listed")
 
@@ -126,7 +92,6 @@ FSLSM_QUESTIONS = [
 
 
 def compute_profile(answers):
-    """Compute FSLSM profile scores from (dim, delta) answers."""
     scores = {"ACT_REF": 0, "SEN_INT": 0, "VIS_VER": 0, "SEQ_GLO": 0}
     for dim, delta in answers:
         scores[dim] += delta
@@ -145,11 +110,10 @@ def compute_profile(answers):
 
 
 # ============================================================
-# GOOGLE SHEETS API SETUP (FIXED FOR 429 QUOTA ERRORS)
+# GOOGLE SHEETS API SETUP (Fixed for ImportError)
 # ============================================================
 @st.cache_resource
 def get_gc():
-    """Creates a single, cached Google Sheets client using BackoffClient to handle rate limits."""
     try:
         scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
         if "google_credentials" in st.secrets:
@@ -157,25 +121,38 @@ def get_gc():
         else:
             creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
 
-        # The BackoffClient automatically sleeps and retries when 429 errors occur!
-        client = gspread.authorize(creds, client_factory=BackoffClient)
+        # Standard authorize (removed BackoffClient to avoid ImportError)
+        client = gspread.authorize(creds)
         return client
     except Exception as e:
         st.error(f"Failed to connect to Google Sheets: {e}")
         return None
 
 
+# Helper function to automatically retry if the 429 Quota error occurs
+def retry_api_call(func, *args, **kwargs):
+    for i in range(4):  # Try 4 times
+        try:
+            return func(*args, **kwargs)
+        except Exception as e:
+            if '429' in str(e):
+                time.sleep(5)  # Wait 5 seconds before retrying
+            else:
+                raise e
+    st.error("Google Sheets is temporarily busy (Rate Limit). Please wait a minute and try again.")
+    return None
+
+
 def get_submission_count(username):
-    """Return the number of times this username has submitted."""
     try:
         client = get_gc()
         if client is None:
             return 0
         
         sheet = client.open("CogNet_Advisory_Data").sheet1
-        records = sheet.get_all_values()
+        records = retry_api_call(sheet.get_all_values)
 
-        if len(records) <= 1:
+        if records is None or len(records) <= 1:
             return 0
         
         count = 0
@@ -188,16 +165,15 @@ def get_submission_count(username):
 
 
 def get_user_history_dataframe(username):
-    """Fetch all rows from Google Sheets for a specific username and return a Pandas DataFrame."""
     try:
         client = get_gc()
         if client is None:
             return pd.DataFrame()
             
         sheet = client.open("CogNet_Advisory_Data").sheet1
-        records = sheet.get_all_values()
+        records = retry_api_call(sheet.get_all_values)
 
-        if len(records) <= 1:
+        if records is None or len(records) <= 1:
             return pd.DataFrame()
         
         headers = records[0]
@@ -218,16 +194,15 @@ def get_user_history_dataframe(username):
 
 
 def check_duplicate(student_id, course_name):
-    """Check if this student has already submitted this course."""
     try:
         client = get_gc()
         if client is None:
             return False
             
         sheet = client.open("CogNet_Advisory_Data").sheet1
-        records = sheet.get_all_values()
+        records = retry_api_call(sheet.get_all_values)
 
-        if len(records) <= 1:
+        if records is None or len(records) <= 1:
             return False
 
         for row in records[1:]:
@@ -241,18 +216,14 @@ def check_duplicate(student_id, course_name):
 
 
 def convert_grade(grade_input, grade_format):
-    """Convert grade to 0-1 scale."""
     if grade_format == "4.0 GPA Scale":
         return grade_input / 4.0
     elif grade_format == "Percentage (0-100%)":
         return grade_input / 100.0
     elif grade_format == "Letter Grade (A, B, C, etc.)":
         letter_map = {
-            'A+': 4.0, 'A': 4.0, 'A-': 3.7,
-            'B+': 3.3, 'B': 3.0, 'B-': 2.7,
-            'C+': 2.3, 'C': 2.0, 'C-': 1.7,
-            'D+': 1.3, 'D': 1.0, 'D-': 0.7,
-            'F': 0.0
+            'A+': 4.0, 'A': 4.0, 'A-': 3.7, 'B+': 3.3, 'B': 3.0, 'B-': 2.7,
+            'C+': 2.3, 'C': 2.0, 'C-': 1.7, 'D+': 1.3, 'D': 1.0, 'D-': 0.7, 'F': 0.0
         }
         letter = grade_input.strip().upper()
         if letter in letter_map:
@@ -265,7 +236,6 @@ def convert_grade(grade_input, grade_format):
 
 
 def save_to_gsheet(student_data):
-    """Save student data to Google Sheets with headers."""
     try:
         client = get_gc()
         if client is None:
@@ -273,7 +243,10 @@ def save_to_gsheet(student_data):
             
         sheet = client.open("CogNet_Advisory_Data").sheet1
 
-        records = sheet.get_all_values()
+        records = retry_api_call(sheet.get_all_values)
+        if records is None:
+            return False
+            
         if len(records) == 0:
             headers = [
                 "Timestamp", "Student_ID", "University", "Degree", "Year",
@@ -281,7 +254,7 @@ def save_to_gsheet(student_data):
                 "C_vis_Perceived", "C_prac_Perceived", "C_struct_Perceived",
                 "Final_Grade", "Username" 
             ]
-            sheet.append_row(headers)
+            retry_api_call(sheet.append_row, headers)
 
         row = [
             datetime.datetime.now().isoformat(),
@@ -301,7 +274,8 @@ def save_to_gsheet(student_data):
             student_data.get("final_grade", 0.0),
             student_data.get("username", "")
         ]
-        sheet.append_row(row)
+        
+        retry_api_call(sheet.append_row, row)
         return True
     except Exception as e:
         st.error(f"Error saving to Google Sheets: {e}")
@@ -321,15 +295,11 @@ This survey collects your learning preferences (FSLSM) and academic background.
 Your responses are anonymous and will only be used for research purposes.
 """)
 
-# --- Student Information Form ---
-st.subheader("Academic Background")
-
 col1, col2 = st.columns(2)
 with col1:
     name = st.text_input("Student Name / Unique ID", placeholder="e.g., Student_001", key="input_name")
     username = st.text_input("Username (for tracking your responses)", placeholder="e.g., johndoe123", key="input_username")
     
-    # CHANGED: Only call the API when the button is clicked to prevent quota errors
     if username:
         if st.button("Check My Submission Count", key="check_count_btn"):
             count = get_submission_count(username)
@@ -337,54 +307,43 @@ with col1:
 
 with col2:
     university = st.text_input("University / Institute", key="input_university")
-    
     degree = st.selectbox("Degree Program", DEGREE_PROGRAMS, key="input_degree")
-    
     year = st.selectbox("Academic Year", [1, 2, 3, 4, 5, "MS", "PhD"], key="input_year")
     gpa = st.number_input("Cumulative GPA (on a 4.0 scale)", min_value=0.0, max_value=4.0, step=0.01, key="input_gpa")
-    
     course_choice = st.selectbox("Course Name", COURSE_NAMES, key="input_course_taken")
     
     if course_choice == "Other / Not Listed":
         course_taken = st.text_input("Specify Course Name", placeholder="e.g., Quantum Computing", key="input_custom_course")
         if course_taken and len(course_taken.strip()) < MIN_COURSE_LENGTH:
-            st.warning(f"⚠️ Custom course name must be at least **{MIN_COURSE_LENGTH}** characters. Acronyms like 'OOP' are not allowed.")
+            st.warning(f"⚠️ Custom course name must be at least **{MIN_COURSE_LENGTH}** characters.")
         if not course_taken:
             course_taken = ""
     else:
         course_taken = course_choice
 
-# --- Course Content Rating ---
 st.subheader("Course Content Assessment")
-st.caption("Rate the course you took/are taking on the following aspects. This helps us understand the course characteristics.")
+st.caption("Rate the course you took/are taking on the following aspects.")
 
 col_rating1, col_rating2, col_rating3 = st.columns(3)
-
 with col_rating1:
     st.markdown("**Visual Content**")
-    st.caption("Diagrams, charts, images, animations")
     c_vis_raw = st.slider("Visual Content (%)", min_value=0, max_value=100, value=56, step=5, key="c_vis_slider")
     c_vis = c_vis_raw / 100.0
     st.caption(f"Normalized: {c_vis:.2f}")
 
 with col_rating2:
     st.markdown("**Practical Content**")
-    st.caption("Hands-on, lab, programming, projects")
     c_prac_raw = st.slider("Practical Content (%)", min_value=0, max_value=100, value=50, step=5, key="c_prac_slider")
     c_prac = c_prac_raw / 100.0
     st.caption(f"Normalized: {c_prac:.2f}")
 
 with col_rating3:
     st.markdown("**Structure/Organization**")
-    st.caption("Clear weekly plan, learning objectives")
     c_struct_raw = st.slider("Structure/Organization (%)", min_value=0, max_value=100, value=50, step=5, key="c_struct_slider")
     c_struct = c_struct_raw / 100.0
     st.caption(f"Normalized: {c_struct:.2f}")
 
-# --- Final Grade (Mandatory - Default 0.00) ---
 st.subheader("Final Grade")
-st.caption("Please enter your grade in one of the formats below. If your semester has not ended, enter 0.00.")
-
 grade_format = st.selectbox("Select your grade format:", ["Percentage (0-100%)", "4.0 GPA Scale", "Letter Grade (A, B, C, etc.)"], key="grade_format")
 
 grade_input = None
@@ -393,36 +352,18 @@ normalized_grade = 0.0
 if grade_format == "4.0 GPA Scale":
     grade_input = st.number_input("Your GPA (0.00 - 4.00)", min_value=0.0, max_value=4.0, step=0.01, value=0.0, key="grade_input_num")
     normalized_grade = grade_input / 4.0
-    if grade_input > 0:
-        st.success(f"Your grade has been converted to: **{normalized_grade:.3f}** (0-1 scale)")
-    else:
-        st.info("Enter 0.00 if the semester has not ended yet.")
-
 elif grade_format == "Percentage (0-100%)":
     grade_input = st.number_input("Your Percentage (0 - 100)", min_value=0.0, max_value=100.0, step=0.5, value=0.0, key="grade_input_num")
     normalized_grade = grade_input / 100.0
-    if grade_input > 0:
-        st.success(f"Your grade has been converted to: **{normalized_grade:.3f}** (0-1 scale)")
-    else:
-        st.info("Enter 0.00 if the semester has not ended yet.")
-
 else:
     grade_input = st.text_input("Your Letter Grade", placeholder="e.g., A, B+, C-", value="", key="grade_input_letter")
     if grade_input:
         normalized_grade = convert_grade(grade_input, grade_format)
-        if normalized_grade > 0:
-            st.success(f"Your grade has been converted to: **{normalized_grade:.3f}** (0-1 scale)")
-        else:
-            st.warning("Please enter a valid letter grade (e.g., A, B+, C-).")
-    else:
-        normalized_grade = 0.0
-        st.info("Leave empty if the semester has not ended yet.")
 
 if not name or not course_taken:
     st.warning("Please enter your Student ID and Course Name to proceed.")
     st.stop()
 
-# --- FSLSM Assessment (All 44 Questions on One Page) ---
 st.subheader("Learning Style Preferences (44 Questions)")
 st.markdown("Please answer all questions. Choose the option **(a)** or **(b)** that best describes you.")
 
@@ -436,12 +377,10 @@ if "profile" not in st.session_state:
 if st.session_state.submitted:
     st.success("Your responses have been saved successfully. Thank you for contributing to our research!")
     st.info("If you are taking another course, you can submit another response.")
-    
     if st.button("Submit Another Response", type="primary"):
         st.session_state.submitted = False
         st.session_state.answers = []
         st.session_state.profile = None
-        
         widget_keys_to_clear = [
             "input_name", "input_username", "input_university", "input_degree", 
             "input_year", "input_gpa", "input_course_taken", "input_custom_course",
@@ -451,13 +390,10 @@ if st.session_state.submitted:
         for key in widget_keys_to_clear:
             if key in st.session_state:
                 del st.session_state[key]
-            
         keys_to_remove = [k for k in st.session_state.keys() if k.startswith('q_')]
         for k in keys_to_remove:
             del st.session_state[k]
-            
         st.rerun()
-    
     st.stop()
 
 answers = []
@@ -466,7 +402,6 @@ for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
     parts = q_text.split("(a)")[1].split("(b)")
     choice_a = "(a) " + parts[0].strip()
     choice_b = "(b) " + parts[1].strip()
-    
     choice = st.radio(
         f"**Question {i+1}. {clean_q}**",
         [choice_a, choice_b],
@@ -487,10 +422,8 @@ else:
         selected = "a" if choice.startswith("(a)") else "b"
         delta = 1 if selected == pole else -1
         profile_answers.append((dim, delta))
-    
     profile = compute_profile(profile_answers)
     st.session_state.profile = profile
-
     st.markdown("---")
     st.subheader("Your Learning Profile")
     col1, col2, col3, col4 = st.columns(4)
@@ -502,59 +435,44 @@ else:
     st.markdown("---")
 
 student_data = {
-    "name": name,
-    "username": username,
-    "university": university,
-    "degree": degree,
-    "year": year,
-    "gpa": gpa,
-    "course_taken": course_taken,
+    "name": name, "username": username, "university": university, "degree": degree,
+    "year": year, "gpa": gpa, "course_taken": course_taken,
     "visual": profile['visual'] if all_answered else 0.0,
     "sensing": profile['sensing'] if all_answered else 0.0,
     "active": profile['active'] if all_answered else 0.0,
     "global": profile['global'] if all_answered else 0.0,
-    "c_vis": c_vis,
-    "c_prac": c_prac,
-    "c_struct": c_struct,
+    "c_vis": c_vis, "c_prac": c_prac, "c_struct": c_struct,
     "final_grade": normalized_grade
 }
 
 with st.expander("Review Your Responses Before Submitting"):
-    st.write("**Course Ratings:**")
     st.write(f"- Visual Content: {c_vis_raw}% → Normalized: {c_vis:.2f}")
     st.write(f"- Practical Content: {c_prac_raw}% → Normalized: {c_prac:.2f}")
     st.write(f"- Structure/Organization: {c_struct_raw}% → Normalized: {c_struct:.2f}")
-    st.write(f"- Final Grade: {normalized_grade:.3f} (0-1 scale)")
+    st.write(f"- Final Grade: {normalized_grade:.3f}")
 
-# ============================================
-# ACTION BUTTONS SECTION (Always Visible)
-# ============================================
 st.markdown("---")
 col_action1, col_action2, col_action3 = st.columns(3)
 
 with col_action1:
     submit_disabled = (not all_answered) or (not course_valid)
-    
     if st.button("Submit Response", type="primary", use_container_width=True, disabled=submit_disabled):
-        # Brief pause to avoid instant 429 errors if they clicked multiple buttons
         time.sleep(0.5)
-        
         if check_duplicate(name, course_taken):
-            st.error(f"🚫 Duplicate entry: You have already submitted a response for '{course_taken}' under student ID '{name}'.")
+            st.error(f"🚫 Duplicate entry: You have already submitted '{course_taken}' under '{name}'.")
             st.info("If you are taking multiple courses, complete this survey separately for each course.")
         else:
             if save_to_gsheet(student_data):
                 st.session_state.submitted = True
                 st.rerun()
             else:
-                st.error("Failed to save. Please ensure Google Sheets setup is correct.")
+                st.error("Failed to save. Please try again in a minute.")
 
 with col_action2:
     if st.button("Clear All Fields", type="secondary", use_container_width=True):
         st.session_state.submitted = False
         st.session_state.answers = []
         st.session_state.profile = None
-        
         widget_keys_to_clear = [
             "input_name", "input_username", "input_university", "input_degree", 
             "input_year", "input_gpa", "input_course_taken", "input_custom_course",
@@ -564,11 +482,9 @@ with col_action2:
         for key in widget_keys_to_clear:
             if key in st.session_state:
                 del st.session_state[key]
-        
         keys_to_remove = [k for k in st.session_state.keys() if k.startswith('q_')]
         for k in keys_to_remove:
             del st.session_state[k]
-            
         st.rerun()
 
 with col_action3:
