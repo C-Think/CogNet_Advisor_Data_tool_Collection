@@ -28,6 +28,18 @@ def secret(key, default=""):
 
 
 SHEET_NAME = secret("sheet_name", "CogNet_Advisory_Data")
+TIMEZONE = secret("timezone", "Asia/Karachi")
+
+
+def local_timestamp():
+    """e.g. '2026-12-09 17:11:27 +05:00': readable, and the offset keeps it unambiguous."""
+    from zoneinfo import ZoneInfo
+    try:
+        now = datetime.datetime.now(ZoneInfo(TIMEZONE))
+    except Exception:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    off = now.strftime("%z")
+    return now.strftime("%Y-%m-%d %H:%M:%S ") + off[:3] + ":" + off[3:]
 WORKSHEET = "responses_v2"
 SURVEY_VERSION = "v2.0"
 
@@ -37,6 +49,29 @@ DEGREE_PROGRAMS = [
     "MS Information Technology", "MS Data Science", "MS Artificial Intelligence", "MS Cybersecurity",
     "PhD Computer Science", "PhD Software Engineering", "PhD Information Technology", "PhD Data Science",
     "PhD Artificial Intelligence", "PhD Cybersecurity", "Other"]
+
+# Pakistani universities with computing programmes. Names already used in CogNet_Advisory_Data.csv are kept
+# EXACTLY as written there, because the anonymous student code is built from the university name.
+UNIVERSITIES = sorted([
+    "Aga Khan University", "Air University", "Bahria University", "COMSATS University Islamabad",
+    "DHA Suffa University", "FAST-NUCES", "Ghulam Ishaq Khan Institute of Engineering Sciences and Technology",
+    "Habib University", "Hamdard University", "IBA Karachi", "Institute of Business Management", "Iqra University",
+    "Islamia University Bahawalpur", "Lahore University of Management Sciences",
+    "Mehran University of Engineering & Technology", "Muhammad Ali Jinnah University", "NED University",
+    "National University of Sciences & Technology", "Quaid-i-Azam University",
+    "Shaheed Zulfiqar Ali Bhutto Institute of Science & Technology",
+    "Sir Syed University of Engineering & Technology", "UET Lahore", "University of Central Punjab",
+    "University of Engineering and Technology Peshawar", "University of Karachi", "University of Lahore",
+    "University of Peshawar", "University of Sargodha", "University of Sindh",
+    # further universities
+    "Bahauddin Zakariya University", "Capital University of Science & Technology", "Dawood University of Engineering & Technology",
+    "Forman Christian College", "Government College University Lahore", "Indus University",
+    "Information Technology University", "International Islamic University Islamabad",
+    "Karachi Institute of Economics and Technology", "National University of Modern Languages",
+    "Riphah International University", "Salim Habib University", "Superior University", "University of Gujrat",
+    "University of Management and Technology", "University of the Punjab", "Virtual University of Pakistan",
+    "Ziauddin University", "Pakistan Institute of Engineering and Applied Sciences", "Abasyn University",
+], key=str.lower) + ["Other (type the name)"]
 
 COURSE_NAMES = sorted([
     "Programming Fundamentals", "Object Oriented Programming", "Data Structures and Algorithms",
@@ -60,7 +95,7 @@ not stored. Answers are used only for research and reported only in aggregate.
 
 **Voluntary.** Taking part is voluntary and you may stop at any time. Contact the researcher to withdraw your data.
 
-*Researcher: Erum Mumtaz, Faculty of Computing, Mohammad Ali Jinnah University, erummumtaz1991@gmail.com · Ethics approval: pending*
+*Researcher: [name, department, university, email] · Ethics approval: [reference number]*
 """
 
 
@@ -127,7 +162,7 @@ if not salt:
 if st.session_state.get("done"):
     st.success("Thank you, your response was saved. You can add another completed course now.")
     if st.button("Add another course", type="primary"):
-        keep = {k: st.session_state[k] for k in ("sid", "uni", "degree", "cur_year") if k in st.session_state}
+        keep = {k: st.session_state[k] for k in ("sid", "uni_choice", "uni_other", "degree", "cur_year") if k in st.session_state}
         st.session_state.clear()
         st.session_state.update(keep)
         st.rerun()
@@ -145,14 +180,26 @@ st.header("1. About you")
 c1, c2 = st.columns(2)
 sid = c1.text_input("Student ID / roll number", key="sid",
                     help="Use the SAME ID every time you add a course. It is stored only as an anonymous code.")
-uni = c2.text_input("University", key="uni", placeholder="e.g. NUST, Bahria University")
-degree = c1.selectbox("Degree programme", DEGREE_PROGRAMS, key="degree")
-cur_year = c2.selectbox("Current year of study", ["1", "2", "3", "4", "5", "MS", "PhD", "Graduated"], key="cur_year")
+uni_choice = c2.selectbox("University", UNIVERSITIES, index=None, key="uni_choice",
+                          placeholder="Select your university", help="Type to search the list.")
+uni = (c2.text_input("University name (full official name)", key="uni_other").strip()
+       if uni_choice == "Other (type the name)" else (uni_choice or ""))
+YEARS = ["1", "2", "3", "4", "5", "MS", "PhD", "Graduated"]
 if not (sid.strip() and uni.strip()):
     st.info("Enter your student ID and university to continue.")
     st.stop()
 pid = core.pseudonymise(sid, uni, salt)
 prof_row = existing_profile(pid)
+if prof_row:
+    # same student -> same degree and current year as their first submission (one consistent student record)
+    degree = prof_row.get("Degree") or DEGREE_PROGRAMS[0]
+    cur_year = str(prof_row.get("Year") or "1")
+    c1.text_input("Degree programme", degree, disabled=True)
+    c2.text_input("Current year of study", cur_year, disabled=True)
+    st.caption("Degree and year are taken from your first submission so all your courses belong to one record.")
+else:
+    degree = c1.selectbox("Degree programme", DEGREE_PROGRAMS, key="degree")
+    cur_year = c2.selectbox("Current year of study", YEARS, key="cur_year")
 done_courses = courses_of(pid)
 if done_courses:
     st.caption("Courses you have already submitted: " + ", ".join(done_courses))
@@ -204,6 +251,18 @@ gpa = None if first_sem else st.number_input(
     "Your CGPA at the START of that semester (0-4)", min_value=0.0, max_value=4.0, value=None, step=0.01, key="gpa",
     help="Not your current CGPA: the one you had before taking this course.")
 
+prev = [r for r in get_rows() if r.get("Student_ID") == pid and r.get("GPA") not in ("", None)]
+this_term = f"{season} {t_year}" if season and t_year else ""
+if gpa is not None and this_term:
+    same = [r for r in prev if r.get("Term_Taken") != this_term and abs(float(r["GPA"]) - float(gpa)) < 1e-9]
+    if same:
+        st.warning(f"You entered the same CGPA ({gpa:.2f}) as for {same[0].get('Term_Taken')}. Your CGPA at the start "
+                   f"of {this_term} is usually different. Please check, then continue if it is correct.")
+    clash = [r for r in prev if r.get("Term_Taken") == this_term and abs(float(r["GPA"]) - float(gpa)) > 1e-9]
+    if clash:
+        st.warning(f"For {this_term} you earlier entered a CGPA of {float(clash[0]['GPA']):.2f}. Courses in the same "
+                   f"semester should have the same starting CGPA.")
+
 # ------------------------------------------------------------ 5. course features
 st.header("5. How was the course taught?")
 st.write("How often did each of these happen in **this course**?")
@@ -253,7 +312,7 @@ if st.button("Submit", type="primary", use_container_width=True):
     prof = core.score_ils(ils_raw)
     feats = core.feature_scores(feat_ans)
     rec.update({
-        "Timestamp": datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "Timestamp": local_timestamp(),
         "Visual": prof["visual"], "Sensing": prof["sensing"], "Active": prof["active"], "Global": prof["global"],
         "C_vis": feats["C_vis"], "C_prac": feats["C_prac"], "C_struct": feats["C_struct"],
         "Final_Grade": final_grade, "Is_Real": "TRUE", "Survey_Version": SURVEY_VERSION,
