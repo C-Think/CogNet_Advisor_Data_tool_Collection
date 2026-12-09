@@ -26,12 +26,24 @@ Sheet `CogNet_Advisory_Data` (created automatically with headers on first use; v
    (NC State University) and cite it in the paper.
 
 ## Getting data into CogNet
-Download the `responses_v2` tab as CSV, then:
+Download the `responses_v2` tab (File -> Download -> .xlsx or .csv), then:
 ```
-python scripts/export_for_cognet.py responses_v2.csv CogNet_real_v2.csv
+# new survey rows only, in the exact 32-column CogNet_Advisory_Data format
+python scripts/export_for_cognet.py CogNet_Advisory_Data.xlsx CogNet_real_v2.csv
+
+# or: add them under your existing dataset (same columns, same order)
+python scripts/export_for_cognet.py CogNet_Advisory_Data.xlsx CogNet_combined.csv --append-to CogNet_Advisory_Data.csv
+
+# --extras keeps Term_Taken, Course_Code, Instructor_Section, Credit_Hours ... after the 32 columns
 ```
-Drops rows without consent, incomplete courses, failed attention checks and duplicates (and prints counts).
-The first 15 columns match `CogNet_Advisory_Data.csv`.
+* Drops rows without consent, incomplete courses, failed attention checks and duplicate student-course pairs.
+* Maps course and university names to the canonical names already in the dataset
+  ("Operating Systems" -> "CS301 - Operating Systems", "NUST" -> "National University of Sciences & Technology").
+* Fills all flag columns. For v2 rows the causal flags are now observed:
+  `Causal_Treatment_Status = observed_student_reported_frequency_items`,
+  `PreTreatment_GPA_Status = pre_course_cgpa_reported` (or `first_semester_no_prior_cgpa`),
+  `Course_Enrollment_Term_Status = observed_term_reported`, `Causal_Eligibility_Status = eligible | ineligible:<reasons>`.
+* First-semester students have no prior CGPA; CogNet drops rows with an empty GPA.
 
 ## Existing v1 data
 `python scripts/fix_v1_global.py CogNet_Advisory_Data.csv out.csv [--only-real]` sets `Global = 1 - Global` for v1

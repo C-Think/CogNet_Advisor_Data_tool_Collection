@@ -60,7 +60,7 @@ not stored. Answers are used only for research and reported only in aggregate.
 
 **Voluntary.** Taking part is voluntary and you may stop at any time. Contact the researcher to withdraw your data.
 
-*Researcher: Erum Mumtaz, Faculty of Computing, Mohammad Ali Jinnah University, sp22phcs0003@maju.edu.pk · Ethics approval: Pending*
+*Researcher: [name, department, university, email] · Ethics approval: [reference number]*
 """
 
 
