@@ -68,8 +68,11 @@ not stored. Answers are used only for research and reported only in aggregate.
 @st.cache_resource
 def get_ws():
     scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-    gc = secret("google_credentials", None)
-    if gc:
+    gc_json = secret("google_credentials_json", "")       # easiest: the whole key file pasted as one block
+    gc = secret("google_credentials", None)               # or: the fields written out as a TOML section
+    if gc_json:
+        creds = ServiceAccountCredentials.from_json_keyfile_dict(json.loads(gc_json), scope)
+    elif gc:
         creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(gc), scope)
     else:
         creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
