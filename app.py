@@ -1,368 +1,275 @@
-import streamlit as st
+"""CogNet Advisor - research data collection (survey v2).
+
+One submission = one (student, completed course) pair.
+  * The learning-style questionnaire (44 ILS items) is answered ONCE per student and reused for later courses,
+    so a student always has one consistent profile.
+  * GPA is asked for the START of the semester in which the course was taken (measured before the outcome).
+  * Course features are measured with factual frequency statements, not single opinion sliders.
+  * Student IDs are pseudonymised (salted hash) before anything is written to the sheet.
+  * Rows go to the worksheet "responses_v2" in the same spreadsheet, so v1 data stays untouched.
+"""
 import datetime
-import gspread
-import pandas as pd
+import json
 import time
+
+import gspread
+import streamlit as st
 from oauth2client.service_account import ServiceAccountCredentials
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-MIN_COURSE_LENGTH = 4
+import survey_core as core
+
+
+
+def secret(key, default=""):
+    try:
+        return st.secrets.get(key, default)
+    except Exception:                      # no secrets file (local run)
+        return default
+
+
+SHEET_NAME = secret("sheet_name", "CogNet_Advisory_Data")
+WORKSHEET = "responses_v2"
+SURVEY_VERSION = "v2.0"
 
 DEGREE_PROGRAMS = [
-    "BS Computer Science", "BS Software Engineering", "BS Information Technology",
-    "BS Data Science", "BS Artificial Intelligence", "BS Cybersecurity",
-    "MS Computer Science", "MS Software Engineering", "MS Information Technology",
-    "MS Data Science", "MS Artificial Intelligence", "MS Cybersecurity",
-    "PhD Computer Science", "PhD Software Engineering", "PhD Information Technology",
-    "PhD Data Science", "PhD Artificial Intelligence", "PhD Cybersecurity"
-]
+    "BS Computer Science", "BS Software Engineering", "BS Information Technology", "BS Data Science",
+    "BS Artificial Intelligence", "BS Cybersecurity", "MS Computer Science", "MS Software Engineering",
+    "MS Information Technology", "MS Data Science", "MS Artificial Intelligence", "MS Cybersecurity",
+    "PhD Computer Science", "PhD Software Engineering", "PhD Information Technology", "PhD Data Science",
+    "PhD Artificial Intelligence", "PhD Cybersecurity", "Other"]
 
 COURSE_NAMES = sorted([
     "Programming Fundamentals", "Object Oriented Programming", "Data Structures and Algorithms",
-    "Digital Logic Design", "Database Systems", "Computer Networks", "Artificial Intelligence", 
-    "Computer Organization and Assembly Language", "Operating Systems", "Software Engineering", 
-    "Information Security", "Design and Analysis of Algorithms", "Theory of Automata", "Advanced Database Management Systems", 
-    "Human Computer Interaction", "Computer Architecture", "Compiler Construction", 
-    "Parallel and Distributed Computing", "Cloud Computing", "Cyber Security", 
-    "Machine Learning", "Deep Learning", "Data Mining and Data Warehousing", 
-    "Big Data Analytics", "Web Engineering", "Mobile Application Development", 
-    "Computer Graphics", "Software Project Management", "Software Quality Assurance", 
-    "Internet of Things", "Blockchain Technologies", "Quantum Computing", 
-    "Network Infrastructure", "Digital Image Processing", "Web Technologies",
-    "Theory of Programming Languages", "Numerical Computing"
-])
-COURSE_NAMES.append("Other / Not Listed")
+    "Digital Logic Design", "Database Systems", "Computer Networks", "Artificial Intelligence",
+    "Computer Organization and Assembly Language", "Operating Systems", "Software Engineering",
+    "Information Security", "Design and Analysis of Algorithms", "Theory of Automata",
+    "Advanced Database Management Systems", "Human Computer Interaction", "Computer Architecture",
+    "Compiler Construction", "Parallel and Distributed Computing", "Cloud Computing", "Cyber Security",
+    "Machine Learning", "Deep Learning", "Data Mining and Data Warehousing", "Big Data Analytics",
+    "Web Engineering", "Mobile Application Development", "Computer Graphics", "Software Project Management",
+    "Software Quality Assurance", "Internet of Things", "Blockchain Technologies", "Quantum Computing",
+    "Network Infrastructure", "Digital Image Processing", "Web Technologies", "Theory of Programming Languages",
+    "Numerical Computing"]) + ["Other / Not Listed"]
 
-FSLSM_QUESTIONS = [
-    ("I understand something better after I (a) try it out. (b) think it through.", "ACT_REF", "a"),
-    ("I would rather be considered (a) realistic. (b) innovative.", "SEN_INT", "a"),
-    ("When I think about what I did yesterday, I am most likely to get (a) a picture. (b) words.", "VIS_VER", "a"),
-    ("I tend to (a) understand details of a subject but may be fuzzy about its overall structure. (b) understand the overall structure but may be fuzzy about details.", "SEQ_GLO", "a"),
-    ("When I am learning something new, it helps me to (a) talk about it. (b) think about it.", "ACT_REF", "a"),
-    ("If I were a teacher, I would rather teach a course (a) that deals with facts and real life situations. (b) that deals with ideas and theories.", "SEN_INT", "a"),
-    ("I prefer to get new information in (a) pictures, diagrams, graphs, or maps. (b) written directions or verbal information.", "VIS_VER", "a"),
-    ("Once I understand (a) all the parts, I understand the whole thing. (b) the whole thing, I see how the parts fit.", "SEQ_GLO", "a"),
-    ("In a study group working on difficult material, I am more likely to (a) jump in and contribute ideas. (b) sit back and listen.", "ACT_REF", "a"),
-    ("I find it easier (a) to learn facts. (b) to learn concepts.", "SEN_INT", "a"),
-    ("In a book with lots of pictures and charts, I am likely to (a) look over the pictures and charts carefully. (b) focus on the written text.", "VIS_VER", "a"),
-    ("When I solve math problems (a) I usually work my way to the solutions one step at a time. (b) I often just see the solutions but then have to struggle to figure out the steps to get to them.", "SEQ_GLO", "a"),
-    ("In classes I have taken (a) I have usually gotten to know many of the students. (b) I have rarely gotten to know many of the students.", "ACT_REF", "a"),
-    ("In reading nonfiction, I prefer (a) something that teaches me new facts or tells me how to do something. (b) something that gives me new ideas to think about.", "SEN_INT", "a"),
-    ("I like teachers (a) who put a lot of diagrams on the board. (b) who spend a lot of time explaining.", "VIS_VER", "a"),
-    ("When I'm analyzing a story or a novel (a) I think of the incidents and try to put them together to figure out the themes. (b) I just know what the themes are when I finish reading and then I have to go back and find the incidents that demonstrate them.", "SEQ_GLO", "a"),
-    ("When I start a homework problem, I am more likely to (a) start working on the solution immediately. (b) try to fully understand the problem first.", "ACT_REF", "a"),
-    ("I prefer the idea of (a) certainty. (b) theory.", "SEN_INT", "a"),
-    ("I remember best (a) what I see. (b) what I hear.", "VIS_VER", "a"),
-    ("It is more important to me that an instructor (a) lay out the material in clear sequential steps. (b) give me an overall picture and relate the material to other subjects.", "SEQ_GLO", "a"),
-    ("I prefer to study (a) in a study group. (b) alone.", "ACT_REF", "a"),
-    ("I am more likely to be considered (a) careful about the details of my work. (b) creative about how to do my work.", "SEN_INT", "a"),
-    ("When I get directions to a new place, I prefer (a) a map. (b) written instructions.", "VIS_VER", "a"),
-    ("I learn (a) at a fairly regular pace. If I study hard, I'll 'get it.' (b) in fits and starts. I'll be totally confused and then suddenly it all 'clicks.'", "SEQ_GLO", "a"),
-    ("I would rather first (a) try things out. (b) think about how I'm going to do it.", "ACT_REF", "a"),
-    ("When I am reading for enjoyment, I like writers to (a) clearly say what they mean. (b) say things in creative, interesting ways.", "SEN_INT", "a"),
-    ("When I see a diagram or sketch in class, I am most likely to remember (a) the picture. (b) what the instructor said about it.", "VIS_VER", "a"),
-    ("When considering a body of information, I am more likely to (a) focus on details and miss the big picture. (b) try to understand the big picture before getting into the details.", "SEQ_GLO", "a"),
-    ("I more easily remember (a) something I have done. (b) something I have thought a lot about.", "ACT_REF", "a"),
-    ("When I have to perform a task, I prefer to (a) master one way of doing it. (b) come up with new ways of doing it.", "SEN_INT", "a"),
-    ("When someone is showing me data, I prefer (a) charts or graphs. (b) text summarizing the results.", "VIS_VER", "a"),
-    ("When writing a paper, I am more likely to (a) work on (think about or write) the beginning of the paper and progress forward. (b) work on (think about or write) different parts of the paper and then order them.", "SEQ_GLO", "a"),
-    ("When I have to work on a group project, I first want to (a) have 'group brainstorming' where everyone contributes ideas. (b) brainstorm individually and then come together as a group to compare ideas.", "ACT_REF", "a"),
-    ("I consider it higher praise to call someone (a) sensible. (b) imaginative.", "SEN_INT", "a"),
-    ("When I meet people at a party, I am more likely to remember (a) what they looked like. (b) what they said about themselves.", "VIS_VER", "a"),
-    ("When I am learning a new subject, I prefer to (a) stay focused on that subject, learning as much about it as I can. (b) try to make connections between that subject and related subjects.", "SEQ_GLO", "a"),
-    ("I am more likely to be considered (a) outgoing. (b) reserved.", "ACT_REF", "a"),
-    ("I prefer courses that emphasize (a) concrete material (facts, data). (b) abstract material (concepts, theories).", "SEN_INT", "a"),
-    ("For entertainment, I would rather (a) watch television. (b) read a book.", "VIS_VER", "a"),
-    ("Some teachers start their lectures with an outline of what they will cover. Such outlines are (a) somewhat helpful to me. (b) very helpful to me.", "SEQ_GLO", "a"),
-    ("The idea of doing homework in groups, with one grade for the entire group, (a) appeals to me. (b) does not appeal to me.", "ACT_REF", "a"),
-    ("When I am doing long calculations, (a) I tend to repeat all my steps and check my work carefully. (b) I find checking my work tiresome and have to force myself to do it.", "SEQ_GLO", "a"),
-    ("I tend to picture places I have been (a) easily and fairly accurately. (b) with difficulty and without much detail.", "VIS_VER", "a"),
-    ("When solving problems in a group, I would be more likely to (a) think of the steps in the solution process. (b) think of possible consequences or applications of the solution in a wide range of areas.", "SEQ_GLO", "a"),
-]
+CONSENT_TEXT = """
+**Purpose.** This survey is part of a PhD research project on personalised course recommendation
+(CogNet Advisor). It asks about your learning preferences, a course you have **completed**, and your grade in it.
 
-def compute_profile(answers):
-    scores = {"ACT_REF": 0, "SEN_INT": 0, "VIS_VER": 0, "SEQ_GLO": 0}
-    for dim, delta in answers:
-        scores[dim] += delta
-    visual = max(0.0, min(1.0, (scores["VIS_VER"] + 11) / 22.0))
-    sensing = max(0.0, min(1.0, (scores["SEN_INT"] + 11) / 22.0))
-    active = max(0.0, min(1.0, (scores["ACT_REF"] + 11) / 22.0))
-    global_score = max(0.0, min(1.0, (scores["SEQ_GLO"] + 11) / 22.0))
-    return {"visual": visual, "sensing": sensing, "active": active, "global": global_score}
+**What is stored.** Your student ID is converted to an anonymous code before saving; your name and raw ID are
+not stored. Answers are used only for research and reported only in aggregate.
 
-# ============================================================
-# GOOGLE SHEETS API SETUP (REDUCED API CALLS)
-# ============================================================
+**Voluntary.** Taking part is voluntary and you may stop at any time. Contact the researcher to withdraw your data.
+
+*Researcher: [name, department, university, email] · Ethics approval: [reference number]*
+"""
+
+
+# ============================================================ Google Sheets
 @st.cache_resource
-def get_gc():
+def get_ws():
+    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+    gc = secret("google_credentials", None)
+    if gc:
+        creds = ServiceAccountCredentials.from_json_keyfile_dict(dict(gc), scope)
+    else:
+        creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
+    book = gspread.authorize(creds).open(SHEET_NAME)
     try:
-        scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-        if "google_credentials" in st.secrets:
-            creds = ServiceAccountCredentials.from_json_keyfile_dict(st.secrets["google_credentials"], scope)
-        else:
-            creds = ServiceAccountCredentials.from_json_keyfile_name("credentials.json", scope)
-        return gspread.authorize(creds)
-    except Exception as e:
-        st.error(f"Failed to connect to Google Sheets: {e}")
-        return None
+        ws = book.worksheet(WORKSHEET)
+    except gspread.WorksheetNotFound:
+        ws = book.add_worksheet(WORKSHEET, rows=2000, cols=len(core.COLUMNS))
+        ws.append_row(core.COLUMNS)
+    return ws
 
-# CACHE THE DATA FOR 60 SECONDS TO AVOID 429 ERRORS
+
 @st.cache_data(ttl=60)
-def get_cached_records():
-    client = get_gc()
-    if client is None:
-        return []
+def get_rows():
     try:
-        sheet = client.open("CogNet_Advisory_Data").sheet1
-        return sheet.get_all_values()
+        vals = get_ws().get_all_values()
     except Exception:
         return []
+    if not vals:
+        return []
+    head = vals[0]
+    return [dict(zip(head, r + [""] * (len(head) - len(r)))) for r in vals[1:]]
 
-def get_submission_count(username):
-    records = get_cached_records()
-    if len(records) <= 1:
-        return 0
-    count = 0
-    for row in records[1:]:
-        if len(row) > 0 and row[-1].strip().lower() == username.strip().lower():
-            count += 1
-    return count
 
-def get_user_history_dataframe(username):
-    records = get_cached_records()
-    if len(records) <= 1:
-        return pd.DataFrame()
-    headers = records[0]
-    data_rows = records[1:]
-    filtered_rows = []
-    for row in data_rows:
-        if len(row) > 0 and row[-1].strip().lower() == username.strip().lower():
-            if len(row) < len(headers):
-                row = row + [''] * (len(headers) - len(row))
-            filtered_rows.append(row[:len(headers)])
-    return pd.DataFrame(filtered_rows, columns=headers)
+def existing_profile(pid):
+    rows = [r for r in get_rows() if r.get("Student_ID") == pid and len(r.get("ILS_Raw", "")) == 44]
+    return rows[-1] if rows else None
 
-def check_duplicate(student_id, course_name):
-    records = get_cached_records()
-    if len(records) <= 1:
-        return False
-    for row in records[1:]:
-        if len(row) > 6:
-            if row[1].strip().lower() == student_id.strip().lower() and row[6].strip().lower() == course_name.strip().lower():
-                return True
-    return False
 
-def convert_grade(grade_input, grade_format):
-    if grade_format == "4.0 GPA Scale":
-        return grade_input / 4.0
-    elif grade_format == "Percentage (0-100%)":
-        return grade_input / 100.0
-    else:
-        letter_map = {'A+': 4.0, 'A': 4.0, 'A-': 3.7, 'B+': 3.3, 'B': 3.0, 'B-': 2.7, 'C+': 2.3, 'C': 2.0, 'C-': 1.7, 'D+': 1.3, 'D': 1.0, 'D-': 0.7, 'F': 0.0}
-        letter = grade_input.strip().upper()
-        if letter in letter_map:
-            return letter_map[letter] / 4.0
-        return 0.0
+def already_submitted(pid, course):
+    c = core.norm_course(course)
+    return any(r.get("Student_ID") == pid and core.norm_course(r.get("Course_Taken")) == c for r in get_rows())
 
-def save_to_gsheet(student_data):
+
+def courses_of(pid):
+    return [r.get("Course_Taken") for r in get_rows() if r.get("Student_ID") == pid]
+
+
+# ============================================================ page
+st.set_page_config(page_title="CogNet Advisor - Research Survey", layout="centered")
+st.title("CogNet Advisor research survey")
+st.caption("Learning styles and course outcomes · one response per completed course · about 10 minutes the "
+           "first time, 3 minutes for each further course")
+
+if "t0" not in st.session_state:
+    st.session_state.t0 = time.time()
+salt = secret("id_salt", "")
+if not salt:
+    st.sidebar.warning("Admin: set `id_salt` in Streamlit secrets so student IDs are pseudonymised with a "
+                       "private salt.")
+
+if st.session_state.get("done"):
+    st.success("Thank you, your response was saved. You can add another completed course now.")
+    if st.button("Add another course", type="primary"):
+        keep = {k: st.session_state[k] for k in ("sid", "uni", "degree", "cur_year") if k in st.session_state}
+        st.session_state.clear()
+        st.session_state.update(keep)
+        st.rerun()
+    st.stop()
+
+# ------------------------------------------------------------ 0. consent
+with st.expander("Information and consent", expanded=True):
+    st.markdown(CONSENT_TEXT)
+consent = st.checkbox("I have read the information above and agree to take part.", key="consent")
+if not consent:
+    st.stop()
+
+# ------------------------------------------------------------ 1. about you
+st.header("1. About you")
+c1, c2 = st.columns(2)
+sid = c1.text_input("Student ID / roll number", key="sid",
+                    help="Use the SAME ID every time you add a course. It is stored only as an anonymous code.")
+uni = c2.text_input("University", key="uni", placeholder="e.g. NUST, Bahria University")
+degree = c1.selectbox("Degree programme", DEGREE_PROGRAMS, key="degree")
+cur_year = c2.selectbox("Current year of study", ["1", "2", "3", "4", "5", "MS", "PhD", "Graduated"], key="cur_year")
+if not (sid.strip() and uni.strip()):
+    st.info("Enter your student ID and university to continue.")
+    st.stop()
+pid = core.pseudonymise(sid, uni, salt)
+prof_row = existing_profile(pid)
+done_courses = courses_of(pid)
+if done_courses:
+    st.caption("Courses you have already submitted: " + ", ".join(done_courses))
+
+# ------------------------------------------------------------ 2. learning style (once)
+st.header("2. Learning-style questionnaire")
+if prof_row:
+    st.success("Your learning-style profile is already on file, so you do not need to answer these questions again.")
+    ils_raw = prof_row["ILS_Raw"]
+else:
+    st.write("44 short questions. For each, choose the option that fits you **more often**. There are no right or "
+             "wrong answers.")
+    answers = []
+    for n, text in enumerate(core.ITEMS, start=1):
+        stem, a, b = core.split_item(text)
+        ch = st.radio(f"**{n}.** {stem}", [f"(a) {a}", f"(b) {b}"], index=None, key=f"ils_{n}")
+        answers.append(None if ch is None else ch[1])
+    n_missing = sum(x is None for x in answers)
+    ils_raw = "".join(answers) if n_missing == 0 else None
+    if n_missing:
+        st.warning(f"{n_missing} of 44 questions still unanswered.")
+
+# ------------------------------------------------------------ 3. course
+st.header("3. The course")
+st.write("Choose a course you have **completed** and received a final grade for.")
+course_choice = st.selectbox("Course", COURSE_NAMES, index=None, key="course_choice", placeholder="Select a course")
+course = (st.text_input("Course name", key="course_other") if course_choice == "Other / Not Listed"
+          else (course_choice or ""))
+c1, c2 = st.columns(2)
+code = c1.text_input("Course code (if known)", key="code", placeholder="e.g. CS-330")
+section = c2.text_input("Instructor or section (optional)", key="section")
+season = c1.selectbox("Semester taken", ["Spring", "Summer", "Fall"], index=None, key="season")
+t_year = c2.number_input("Year taken", min_value=2015, max_value=datetime.date.today().year, value=None,
+                         step=1, key="t_year")
+mode = c1.selectbox("Delivery", ["On campus", "Online", "Hybrid"], key="mode")
+credit = c2.selectbox("Credit hours (theory + lab)", ["Don't know", "2+1", "3+0", "3+1", "2+0", "4+0", "Other"],
+                      key="credit")
+syllabus = st.text_input("Link to the course outline / syllabus (optional, very helpful)", key="syllabus")
+completed = st.radio("Did you complete this course and receive a final grade?", ["yes", "no"], index=None,
+                     horizontal=True, key="completed")
+if course and already_submitted(pid, course):
+    st.error(f"You have already submitted '{course}'. Each course can be submitted once per student.")
+    st.stop()
+
+# ------------------------------------------------------------ 4. GPA before the course
+st.header("4. Your CGPA before this course")
+first_sem = st.checkbox("This course was in my first semester (no CGPA yet)", key="first_sem")
+gpa = None if first_sem else st.number_input(
+    "Your CGPA at the START of that semester (0-4)", min_value=0.0, max_value=4.0, value=None, step=0.01, key="gpa",
+    help="Not your current CGPA: the one you had before taking this course.")
+
+# ------------------------------------------------------------ 5. course features
+st.header("5. How was the course taught?")
+st.write("How often did each of these happen in **this course**?")
+feat_ans, att = {}, None
+flat = [(k, i, s) for k, items in core.FEATURE_ITEMS.items() for i, s in enumerate(items)]
+for j, (k, i, s) in enumerate(flat):
+    v = st.radio(s, core.FREQ, index=None, horizontal=True, key=f"f_{k}_{i}")
+    feat_ans.setdefault(k, []).append(v)
+    if j == 4:
+        att = st.radio(core.ATTENTION_ITEM, core.FREQ, index=None, horizontal=True, key="attention")
+
+# ------------------------------------------------------------ 6. grade
+st.header("6. Your final grade in this course")
+fmt = st.selectbox("Grade format", ["Letter Grade (A, B, C, etc.)", "Percentage (0-100%)", "4.0 GPA Scale"],
+                   key="fmt")
+if fmt.startswith("Letter"):
+    graw = st.selectbox("Letter grade", list(core.LETTER), index=None, key="graw_l")
+elif fmt.startswith("Percentage"):
+    graw = st.number_input("Percentage", min_value=0.0, max_value=100.0, value=None, step=0.5, key="graw_p")
+else:
+    graw = st.number_input("Grade points (0-4)", min_value=0.0, max_value=4.0, value=None, step=0.01, key="graw_g")
+
+# ------------------------------------------------------------ submit
+st.divider()
+if st.button("Submit", type="primary", use_container_width=True):
+    errs = []
+    if not ils_raw:
+        errs.append("Answer all 44 learning-style questions.")
+    if any(v is None for vals in feat_ans.values() for v in vals) or att is None:
+        errs.append("Answer all statements in section 5.")
+    if season is None or t_year is None:
+        errs.append("Enter the semester and year you took the course.")
     try:
-        client = get_gc()
-        if client is None:
-            return False
-        sheet = client.open("CogNet_Advisory_Data").sheet1
-        
-        # Use cached records to check if headers exist
-        records = get_cached_records()
-        if len(records) == 0:
-            headers = ["Timestamp", "Student_ID", "University", "Degree", "Year", "GPA", "Course_Taken", "Visual", "Sensing", "Active", "Global", "C_vis_Perceived", "C_prac_Perceived", "C_struct_Perceived", "Final_Grade", "Username"]
-            sheet.append_row(headers)
-
-        row = [
-            datetime.datetime.now().isoformat(), student_data["name"], student_data["university"],
-            student_data["degree"], student_data["year"], student_data["gpa"], student_data["course_taken"],
-            student_data["visual"], student_data["sensing"], student_data["active"], student_data["global"],
-            student_data.get("c_vis", 0.0), student_data.get("c_prac", 0.0), student_data.get("c_struct", 0.0),
-            student_data.get("final_grade", 0.0), student_data.get("username", "")
-        ]
-        sheet.append_row(row)
-        
-        # CLEAR THE CACHE TO FORCE A REFRESH FOR THE NEXT SUBMISSION
-        get_cached_records.clear()
-        return True
+        final_grade = core.normalise_grade(graw, fmt)
+    except ValueError as e:
+        errs.append(str(e))
+        final_grade = None
+    rec = {"Consent": "yes", "Student_ID": pid, "University": uni.strip(), "Degree": degree, "Year": cur_year,
+           "Course_Taken": course.strip(), "Term_Taken": f"{season} {t_year}" if season and t_year else "",
+           "GPA": "" if first_sem else gpa, "GPA_Timing": "first_semester" if first_sem else "start_of_term",
+           "Course_Completed": completed or ""}
+    errs += core.validate(rec)
+    if errs:
+        for e in errs:
+            st.error(e)
+        st.stop()
+    prof = core.score_ils(ils_raw)
+    feats = core.feature_scores(feat_ans)
+    rec.update({
+        "Timestamp": datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "Visual": prof["visual"], "Sensing": prof["sensing"], "Active": prof["active"], "Global": prof["global"],
+        "C_vis": feats["C_vis"], "C_prac": feats["C_prac"], "C_struct": feats["C_struct"],
+        "Final_Grade": final_grade, "Is_Real": "TRUE", "Survey_Version": SURVEY_VERSION,
+        "Course_Code": code.strip(), "Instructor_Section": section.strip(), "Delivery_Mode": mode,
+        "Credit_Hours": credit, "Syllabus_URL": syllabus.strip(),
+        "ILS_Raw": ils_raw, "ILS_Act_Ref": prof["ils_act_ref"], "ILS_Sen_Int": prof["ils_sen_int"],
+        "ILS_Vis_Ver": prof["ils_vis_ver"], "ILS_Seq_Glo": prof["ils_seq_glo"],
+        "Feature_Items_Raw": json.dumps(feat_ans), "Grade_Raw": graw, "Grade_Format": fmt,
+        "Attention_Check_Passed": "TRUE" if att == core.ATTENTION_ANSWER else "FALSE",
+        "Seconds_On_Form": int(time.time() - st.session_state.t0)})
+    get_rows.clear()
+    if already_submitted(pid, course):                       # re-check right before writing
+        st.error(f"You have already submitted '{course}'.")
+        st.stop()
+    try:
+        get_ws().append_row(core.build_row(rec), value_input_option="USER_ENTERED")
     except Exception as e:
-        st.error(f"Error saving to Google Sheets: {e}")
-        return False
-
-# ============================================================
-# STREAMLIT MAIN APP
-# ============================================================
-st.set_page_config(page_title="CogNet Advisor - Data Collection", layout="wide")
-st.title("CogNet Advisor")
-st.markdown("*Learning Style Assessment for Course Recommendation Research*")
-
-st.info("This survey collects your learning preferences (FSLSM) and academic background.")
-
-col1, col2 = st.columns(2)
-with col1:
-    name = st.text_input("Student Name / Unique ID", placeholder="e.g., Student_001", key="input_name")
-    username = st.text_input("Username (for tracking your responses)", placeholder="e.g., johndoe123", key="input_username")
-    if username:
-        if st.button("Check My Submission Count", key="check_count_btn"):
-            st.caption(f"ℹ️ This username has submitted **{get_submission_count(username)}** response(s) so far.")
-
-with col2:
-    university = st.text_input("University / Institute", key="input_university")
-    degree = st.selectbox("Degree Program", DEGREE_PROGRAMS, key="input_degree")
-    year = st.selectbox("Academic Year", [1, 2, 3, 4, 5, "MS", "PhD"], key="input_year")
-    gpa = st.number_input("Cumulative GPA (on a 4.0 scale)", min_value=0.0, max_value=4.0, step=0.01, key="input_gpa")
-    course_choice = st.selectbox("Course Name", COURSE_NAMES, key="input_course_taken")
-    
-    if course_choice == "Other / Not Listed":
-        course_taken = st.text_input("Specify Course Name", placeholder="e.g., Quantum Computing", key="input_custom_course")
-        if course_taken and len(course_taken.strip()) < MIN_COURSE_LENGTH:
-            st.warning(f"⚠️ Custom course name must be at least **{MIN_COURSE_LENGTH}** characters.")
-        if not course_taken:
-            course_taken = ""
-    else:
-        course_taken = course_choice
-
-st.subheader("Course Content Assessment")
-col_rating1, col_rating2, col_rating3 = st.columns(3)
-with col_rating1:
-    c_vis_raw = st.slider("Visual Content (%)", min_value=0, max_value=100, value=56, step=5, key="c_vis_slider")
-    c_vis = c_vis_raw / 100.0
-with col_rating2:
-    c_prac_raw = st.slider("Practical Content (%)", min_value=0, max_value=100, value=50, step=5, key="c_prac_slider")
-    c_prac = c_prac_raw / 100.0
-with col_rating3:
-    c_struct_raw = st.slider("Structure/Organization (%)", min_value=0, max_value=100, value=50, step=5, key="c_struct_slider")
-    c_struct = c_struct_raw / 100.0
-
-st.subheader("Final Grade")
-grade_format = st.selectbox("Select your grade format:", ["Percentage (0-100%)", "4.0 GPA Scale", "Letter Grade (A, B, C, etc.)"], key="grade_format")
-grade_input = None
-normalized_grade = 0.0
-
-if grade_format == "4.0 GPA Scale":
-    grade_input = st.number_input("Your GPA (0.00 - 4.00)", min_value=0.0, max_value=4.0, step=0.01, value=0.0, key="grade_input_num")
-    normalized_grade = grade_input / 4.0
-elif grade_format == "Percentage (0-100%)":
-    grade_input = st.number_input("Your Percentage (0 - 100)", min_value=0.0, max_value=100.0, step=0.5, value=0.0, key="grade_input_num")
-    normalized_grade = grade_input / 100.0
-else:
-    grade_input = st.text_input("Your Letter Grade", placeholder="e.g., A, B+, C-", value="", key="grade_input_letter")
-    if grade_input:
-        normalized_grade = convert_grade(grade_input, grade_format)
-
-if not name or not course_taken:
-    st.warning("Please enter your Student ID and Course Name to proceed.")
-    st.stop()
-
-st.subheader("Learning Style Preferences (44 Questions)")
-if "answers" not in st.session_state:
-    st.session_state.answers = []
-if "submitted" not in st.session_state:
-    st.session_state.submitted = False
-if "profile" not in st.session_state:
-    st.session_state.profile = None
-
-if st.session_state.submitted:
-    st.success("Your responses have been saved successfully. Thank you!")
-    if st.button("Submit Another Response", type="primary"):
-        st.session_state.submitted = False
-        st.session_state.answers = []
-        st.session_state.profile = None
-        for key in ["input_name", "input_username", "input_university", "input_degree", "input_year", "input_gpa", "input_course_taken", "input_custom_course", "c_vis_slider", "c_prac_slider", "c_struct_slider", "grade_format", "grade_input_num", "grade_input_letter"]:
-            if key in st.session_state:
-                del st.session_state[key]
-        for k in [k for k in st.session_state.keys() if k.startswith('q_')]:
-            del st.session_state[k]
-        st.rerun()
-    st.stop()
-
-answers = []
-for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
-    clean_q = q_text.replace("(a)", "").replace("(b)", "").strip()
-    parts = q_text.split("(a)")[1].split("(b)")
-    choice_a = "(a) " + parts[0].strip()
-    choice_b = "(b) " + parts[1].strip()
-    choice = st.radio(f"**Question {i+1}. {clean_q}**", [choice_a, choice_b], key=f"q_{i}", index=None)
-    answers.append(choice)
-
-all_answered = all(a is not None for a in answers)
-course_valid = len(course_taken.strip()) >= MIN_COURSE_LENGTH
-
-if not all_answered:
-    st.warning("Please answer all 44 questions before submitting.")
-else:
-    profile_answers = []
-    for i, (q_text, dim, pole) in enumerate(FSLSM_QUESTIONS):
-        choice = answers[i]
-        selected = "a" if choice.startswith("(a)") else "b"
-        profile_answers.append((dim, 1 if selected == pole else -1))
-    profile = compute_profile(profile_answers)
-    st.session_state.profile = profile
-    st.markdown("---")
-    st.subheader("Your Learning Profile")
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Visual", f"{profile['visual']:.3f}")
-    col2.metric("Sensing", f"{profile['sensing']:.3f}")
-    col3.metric("Active", f"{profile['active']:.3f}")
-    col4.metric("Global", f"{profile['global']:.3f}")
-    st.markdown("---")
-
-student_data = {
-    "name": name, "username": username, "university": university, "degree": degree,
-    "year": year, "gpa": gpa, "course_taken": course_taken,
-    "visual": profile['visual'] if all_answered else 0.0,
-    "sensing": profile['sensing'] if all_answered else 0.0,
-    "active": profile['active'] if all_answered else 0.0,
-    "global": profile['global'] if all_answered else 0.0,
-    "c_vis": c_vis, "c_prac": c_prac, "c_struct": c_struct, "final_grade": normalized_grade
-}
-
-with st.expander("Review Your Responses Before Submitting"):
-    st.write(f"- Visual Content: {c_vis_raw}% → Normalized: {c_vis:.2f}")
-    st.write(f"- Practical Content: {c_prac_raw}% → Normalized: {c_prac:.2f}")
-    st.write(f"- Structure/Organization: {c_struct_raw}% → Normalized: {c_struct:.2f}")
-    st.write(f"- Final Grade: {normalized_grade:.3f}")
-
-st.markdown("---")
-col_action1, col_action2, col_action3 = st.columns(3)
-
-with col_action1:
-    if st.button("Submit Response", type="primary", use_container_width=True, disabled=(not all_answered or not course_valid)):
-        time.sleep(0.5)
-        if check_duplicate(name, course_taken):
-            st.error(f"🚫 Duplicate entry: You have already submitted '{course_taken}' under '{name}'.")
-        else:
-            if save_to_gsheet(student_data):
-                st.session_state.submitted = True
-                st.rerun()
-            else:
-                st.error("Failed to save. If the issue persists, please check the API Quota in Google Cloud Console.")
-
-with col_action2:
-    if st.button("Clear All Fields", type="secondary", use_container_width=True):
-        st.session_state.submitted = False
-        st.session_state.answers = []
-        st.session_state.profile = None
-        for key in ["input_name", "input_username", "input_university", "input_degree", "input_year", "input_gpa", "input_course_taken", "input_custom_course", "c_vis_slider", "c_prac_slider", "c_struct_slider", "grade_format", "grade_input_num", "grade_input_letter"]:
-            if key in st.session_state:
-                del st.session_state[key]
-        for k in [k for k in st.session_state.keys() if k.startswith('q_')]:
-            del st.session_state[k]
-        st.rerun()
-
-with col_action3:
-    if username:
-        user_history_df = get_user_history_dataframe(username)
-        if not user_history_df.empty:
-            csv_history = user_history_df.to_csv(index=False)
-            st.download_button(label="Download My History (CSV)", data=csv_history, file_name=f"{username}_history.csv", mime="text/csv", use_container_width=True)
-        else:
-            st.button("No History Found", disabled=True, use_container_width=True)
-    else:
-        st.button("Enter Username for History", disabled=True, use_container_width=True)
+        st.error(f"Could not save your response ({type(e).__name__}). Please try again in a minute.")
+        st.stop()
+    get_rows.clear()
+    st.session_state.done = True
+    st.rerun()
