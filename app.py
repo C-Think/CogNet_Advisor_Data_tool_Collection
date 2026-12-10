@@ -1,23 +1,20 @@
-"""CogNet Advisor - research data collection (survey v2).
+"""CogNet Advisor - research data collection (survey v3, lean).
 
-One submission = one (student, completed course) pair.
-  * The learning-style questionnaire (44 ILS items) is answered ONCE per student and reused for later courses,
-    so a student always has one consistent profile.
-  * GPA is asked for the START of the semester in which the course was taken (measured before the outcome).
-  * Course features are measured with factual frequency statements, not single opinion sliders.
-  * Student IDs are pseudonymised (salted hash) before anything is written to the sheet.
-  * Rows go to the worksheet "responses_v2" in the same spreadsheet, so v1 data stays untouched.
+One submission = one (student, completed course) pair. The sheet stores ONLY what the CogNet app uses
+(14 columns, same names as CogNet_Advisory_Data.csv) plus two columns this survey needs itself:
+  * ILS_Raw    - the 44 answers, so a returning student skips the questionnaire (one profile per student)
+  * Term_Taken - semester of the course, for the "same CGPA for a different semester" check
+Consent, a completed course and the attention check are GATES: the form cannot be submitted without them,
+so they are not stored. Student IDs are pseudonymised (salted hash) before saving.
 """
 import datetime
 import json
-import time
 
 import gspread
 import streamlit as st
 from oauth2client.service_account import ServiceAccountCredentials
 
 import survey_core as core
-
 
 
 def secret(key, default=""):
@@ -28,27 +25,7 @@ def secret(key, default=""):
 
 
 SHEET_NAME = secret("sheet_name", "CogNet_Advisory_Data")
-TIMEZONE = secret("timezone", "Asia/Karachi")
-
-
-def local_timestamp():
-    """e.g. '2026-12-09 17:11:27 +05:00': readable, and the offset keeps it unambiguous."""
-    from zoneinfo import ZoneInfo
-    try:
-        now = datetime.datetime.now(ZoneInfo(TIMEZONE))
-    except Exception:
-        now = datetime.datetime.now(datetime.timezone.utc)
-    off = now.strftime("%z")
-    return now.strftime("%Y-%m-%d %H:%M:%S ") + off[:3] + ":" + off[3:]
-WORKSHEET = "responses_v2"
-SURVEY_VERSION = "v2.0"
-
-DEGREE_PROGRAMS = [
-    "BS Computer Science", "BS Software Engineering", "BS Information Technology", "BS Data Science",
-    "BS Artificial Intelligence", "BS Cybersecurity", "MS Computer Science", "MS Software Engineering",
-    "MS Information Technology", "MS Data Science", "MS Artificial Intelligence", "MS Cybersecurity",
-    "PhD Computer Science", "PhD Software Engineering", "PhD Information Technology", "PhD Data Science",
-    "PhD Artificial Intelligence", "PhD Cybersecurity", "Other"]
+WORKSHEET = "responses"                    # new tab with the lean 16-column header (old tabs are left untouched)
 
 # Pakistani universities with computing programmes. Names already used in CogNet_Advisory_Data.csv are kept
 # EXACTLY as written there, because the anonymous student code is built from the university name.
@@ -95,7 +72,7 @@ not stored. Answers are used only for research and reported only in aggregate.
 
 **Voluntary.** Taking part is voluntary and you may stop at any time. Contact the researcher to withdraw your data.
 
-*Researcher: Erum Mumtaz, FOC, Mohammad Ali Jinnah University, sp22phcs0003@maju.edu.pk · Ethics approval: Pending*
+*Researcher: Erum Mumtaz, Faculty of Computing, Mohammad Ali Jinnah University, erummumtaz1991@gmail.com · Ethics approval: pending*
 """
 
 
@@ -149,11 +126,9 @@ def courses_of(pid):
 # ============================================================ page
 st.set_page_config(page_title="CogNet Advisor - Research Survey", layout="centered")
 st.title("CogNet Advisor research survey")
-st.caption("Learning styles and course outcomes · one response per completed course · about 10 minutes the "
-           "first time, 3 minutes for each further course")
+st.caption("Learning styles and course outcomes · one response per completed course · about 8 minutes the "
+           "first time, 2 minutes for each further course")
 
-if "t0" not in st.session_state:
-    st.session_state.t0 = time.time()
 salt = secret("id_salt", "")
 if not salt:
     st.sidebar.warning("Admin: set `id_salt` in Streamlit secrets so student IDs are pseudonymised with a "
@@ -162,17 +137,16 @@ if not salt:
 if st.session_state.get("done"):
     st.success("Thank you, your response was saved. You can add another completed course now.")
     if st.button("Add another course", type="primary"):
-        keep = {k: st.session_state[k] for k in ("sid", "uni_choice", "uni_other", "degree", "cur_year") if k in st.session_state}
+        keep = {k: st.session_state[k] for k in ("sid", "uni_choice", "uni_other", "cur_year") if k in st.session_state}
         st.session_state.clear()
         st.session_state.update(keep)
         st.rerun()
     st.stop()
 
-# ------------------------------------------------------------ 0. consent
+# ------------------------------------------------------------ 0. consent (gate)
 with st.expander("Information and consent", expanded=True):
     st.markdown(CONSENT_TEXT)
-consent = st.checkbox("I have read the information above and agree to take part.", key="consent")
-if not consent:
+if not st.checkbox("I have read the information above and agree to take part.", key="consent"):
     st.stop()
 
 # ------------------------------------------------------------ 1. about you
@@ -184,22 +158,17 @@ uni_choice = c2.selectbox("University", UNIVERSITIES, index=None, key="uni_choic
                           placeholder="Select your university", help="Type to search the list.")
 uni = (c2.text_input("University name (full official name)", key="uni_other").strip()
        if uni_choice == "Other (type the name)" else (uni_choice or ""))
-YEARS = ["1", "2", "3", "4", "5", "MS", "PhD", "Graduated"]
+YEARS = ["1", "2", "3", "4", "5", "MS", "PhD"]
 if not (sid.strip() and uni.strip()):
     st.info("Enter your student ID and university to continue.")
     st.stop()
 pid = core.pseudonymise(sid, uni, salt)
 prof_row = existing_profile(pid)
-if prof_row:
-    # same student -> same degree and current year as their first submission (one consistent student record)
-    degree = prof_row.get("Degree") or DEGREE_PROGRAMS[0]
+if prof_row:            # same student -> same year as the first submission (one consistent record)
     cur_year = str(prof_row.get("Year") or "1")
-    c1.text_input("Degree programme", degree, disabled=True)
-    c2.text_input("Current year of study", cur_year, disabled=True)
-    st.caption("Degree and year are taken from your first submission so all your courses belong to one record.")
+    c1.text_input("Current year of study", cur_year, disabled=True)
 else:
-    degree = c1.selectbox("Degree programme", DEGREE_PROGRAMS, key="degree")
-    cur_year = c2.selectbox("Current year of study", YEARS, key="cur_year")
+    cur_year = c1.selectbox("Current year of study", YEARS, key="cur_year")
 done_courses = courses_of(pid)
 if done_courses:
     st.caption("Courses you have already submitted: " + ", ".join(done_courses))
@@ -224,33 +193,28 @@ else:
 
 # ------------------------------------------------------------ 3. course
 st.header("3. The course")
-st.write("Choose a course you have **completed** and received a final grade for.")
+st.write("Choose a course you have **completed** and received a final grade for. Courses from your **first "
+         "semester** cannot be used, because there was no CGPA before them.")
 course_choice = st.selectbox("Course", COURSE_NAMES, index=None, key="course_choice", placeholder="Select a course")
 course = (st.text_input("Course name", key="course_other") if course_choice == "Other / Not Listed"
           else (course_choice or ""))
 c1, c2 = st.columns(2)
-code = c1.text_input("Course code (if known)", key="code", placeholder="e.g. CS-330")
-section = c2.text_input("Instructor or section (optional)", key="section")
 season = c1.selectbox("Semester taken", ["Spring", "Summer", "Fall"], index=None, key="season")
 t_year = c2.number_input("Year taken", min_value=2015, max_value=datetime.date.today().year, value=None,
                          step=1, key="t_year")
-mode = c1.selectbox("Delivery", ["On campus", "Online", "Hybrid"], key="mode")
-credit = c2.selectbox("Credit hours (theory + lab)", ["Don't know", "2+1", "3+0", "3+1", "2+0", "4+0", "Other"],
-                      key="credit")
-syllabus = st.text_input("Link to the course outline / syllabus (optional, very helpful)", key="syllabus")
 completed = st.radio("Did you complete this course and receive a final grade?", ["yes", "no"], index=None,
                      horizontal=True, key="completed")
+if completed == "no":
+    st.error("Only completed courses with a final grade can be submitted. Please choose another course.")
+    st.stop()
 if course and already_submitted(pid, course):
     st.error(f"You have already submitted '{course}'. Each course can be submitted once per student.")
     st.stop()
 
-# ------------------------------------------------------------ 4. GPA before the course
+# ------------------------------------------------------------ 4. CGPA before the course
 st.header("4. Your CGPA before this course")
-first_sem = st.checkbox("This course was in my first semester (no CGPA yet)", key="first_sem")
-gpa = None if first_sem else st.number_input(
-    "Your CGPA at the START of that semester (0-4)", min_value=0.0, max_value=4.0, value=None, step=0.01, key="gpa",
-    help="Not your current CGPA: the one you had before taking this course.")
-
+gpa = st.number_input("Your CGPA at the START of that semester (0-4)", min_value=0.0, max_value=4.0, value=None,
+                      step=0.01, key="gpa", help="Not your current CGPA: the one you had before taking this course.")
 prev = [r for r in get_rows() if r.get("Student_ID") == pid and r.get("GPA") not in ("", None)]
 this_term = f"{season} {t_year}" if season and t_year else ""
 if gpa is not None and this_term:
@@ -293,17 +257,17 @@ if st.button("Submit", type="primary", use_container_width=True):
         errs.append("Answer all 44 learning-style questions.")
     if any(v is None for vals in feat_ans.values() for v in vals) or att is None:
         errs.append("Answer all statements in section 5.")
-    if season is None or t_year is None:
-        errs.append("Enter the semester and year you took the course.")
+    elif att != core.ATTENTION_ANSWER:
+        errs.append("Please read the statements in section 5 again carefully and check your answers.")
+    if completed != "yes":
+        errs.append("Confirm that you completed the course and received a final grade.")
     try:
         final_grade = core.normalise_grade(graw, fmt)
     except ValueError as e:
         errs.append(str(e))
         final_grade = None
-    rec = {"Consent": "yes", "Student_ID": pid, "University": uni.strip(), "Degree": degree, "Year": cur_year,
-           "Course_Taken": course.strip(), "Term_Taken": f"{season} {t_year}" if season and t_year else "",
-           "GPA": "" if first_sem else gpa, "GPA_Timing": "first_semester" if first_sem else "start_of_term",
-           "Course_Completed": completed or ""}
+    rec = {"Student_ID": pid, "University": uni.strip(), "Year": cur_year, "Course_Taken": course.strip(),
+           "Term_Taken": this_term, "GPA": gpa}
     errs += core.validate(rec)
     if errs:
         for e in errs:
@@ -311,24 +275,15 @@ if st.button("Submit", type="primary", use_container_width=True):
         st.stop()
     prof = core.score_ils(ils_raw)
     feats = core.feature_scores(feat_ans)
-    rec.update({
-        "Timestamp": local_timestamp(),
-        "Visual": prof["visual"], "Sensing": prof["sensing"], "Active": prof["active"], "Global": prof["global"],
-        "C_vis": feats["C_vis"], "C_prac": feats["C_prac"], "C_struct": feats["C_struct"],
-        "Final_Grade": final_grade, "Is_Real": "TRUE", "Survey_Version": SURVEY_VERSION,
-        "Course_Code": code.strip(), "Instructor_Section": section.strip(), "Delivery_Mode": mode,
-        "Credit_Hours": credit, "Syllabus_URL": syllabus.strip(),
-        "ILS_Raw": ils_raw, "ILS_Act_Ref": prof["ils_act_ref"], "ILS_Sen_Int": prof["ils_sen_int"],
-        "ILS_Vis_Ver": prof["ils_vis_ver"], "ILS_Seq_Glo": prof["ils_seq_glo"],
-        "Feature_Items_Raw": json.dumps(feat_ans), "Grade_Raw": graw, "Grade_Format": fmt,
-        "Attention_Check_Passed": "TRUE" if att == core.ATTENTION_ANSWER else "FALSE",
-        "Seconds_On_Form": int(time.time() - st.session_state.t0)})
+    rec.update({"Visual": prof["visual"], "Sensing": prof["sensing"], "Active": prof["active"],
+                "Global": prof["global"], "C_vis": feats["C_vis"], "C_prac": feats["C_prac"],
+                "C_struct": feats["C_struct"], "Final_Grade": final_grade, "Is_Real": "TRUE", "ILS_Raw": ils_raw})
     get_rows.clear()
     if already_submitted(pid, course):                       # re-check right before writing
         st.error(f"You have already submitted '{course}'.")
         st.stop()
     try:
-        get_ws().append_row(core.build_row(rec), value_input_option="USER_ENTERED")
+        get_ws().append_row(core.build_row(rec), value_input_option="RAW")
     except Exception as e:
         st.error(f"Could not save your response ({type(e).__name__}). Please try again in a minute.")
         st.stop()

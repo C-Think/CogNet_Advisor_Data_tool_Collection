@@ -42,18 +42,16 @@ def test_pseudonym_stable_and_not_raw():
     assert a != c.pseudonymise("01-134", "NUST", "other-salt")
 
 
-def test_validate_requires_pre_course_gpa_or_first_semester():
-    base = {"Consent": "yes", "Student_ID": "S_x", "University": "NUST", "Degree": "BS CS",
-            "Course_Taken": "Operating Systems", "Term_Taken": "Fall 2025", "Course_Completed": "yes"}
-    assert any("CGPA" in e for e in c.validate({**base, "GPA_Timing": "start_of_term", "GPA": None}))
-    assert c.validate({**base, "GPA_Timing": "first_semester", "GPA": ""}) == []
-    assert c.validate({**base, "GPA_Timing": "start_of_term", "GPA": 3.1}) == []
-    assert c.validate({**base, "Course_Completed": "no", "GPA_Timing": "first_semester"})
+def test_validate_requires_pre_course_gpa_and_term():
+    base = {"Student_ID": "S_x", "University": "NUST", "Course_Taken": "Operating Systems", "Term_Taken": "Fall 2025"}
+    assert any("CGPA" in e for e in c.validate({**base, "GPA": None}))
+    assert any("semester" in e for e in c.validate({**base, "Term_Taken": "", "GPA": 3.1}))
+    assert c.validate({**base, "GPA": 3.1}) == []
 
 
-def test_row_matches_columns():
-    assert len(c.build_row({})) == len(c.COLUMNS) and c.COLUMNS[:6] == ["Timestamp", "Student_ID", "University",
-                                                                          "Degree", "Year", "GPA"]
+def test_sheet_has_cognet_columns_first():
+    assert c.COLUMNS[:14] == c.COGNET_COLUMNS and len(c.COLUMNS) == 16
+    assert c.COLUMNS[14:] == ["Term_Taken", "ILS_Raw"]
 
 
 def test_export_produces_exact_cognet_columns(tmp_path):
@@ -61,20 +59,16 @@ def test_export_produces_exact_cognet_columns(tmp_path):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
     import export_for_cognet as ex
     p = c.score_ils("ab" * 22)
-    base = {"Student_ID": "S_1", "University": "nust", "Degree": "BS Computer Science", "Year": "3", "GPA": 3.0,
-            "Visual": p["visual"], "Sensing": p["sensing"], "Active": p["active"], "Global": p["global"],
-            "C_vis": .5, "C_prac": .5, "C_struct": .5, "Final_Grade": .8, "Is_Real": "TRUE", "Term_Taken": "Fall 2025",
-            "GPA_Timing": "start_of_term", "Course_Completed": "yes", "Attention_Check_Passed": "TRUE", "Consent": "yes"}
+    base = {"Student_ID": "S_1", "University": "NUST", "Year": "3", "GPA": 3.0, "Visual": p["visual"],
+            "Sensing": p["sensing"], "Active": p["active"], "Global": p["global"], "C_vis": .5, "C_prac": .5,
+            "C_struct": .5, "Final_Grade": .8, "Is_Real": "TRUE", "Term_Taken": "Fall 2025", "ILS_Raw": "ab" * 22}
     src = tmp_path / "r.csv"
     with open(src, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(c.COLUMNS)
         w.writerow(c.build_row({**base, "Course_Taken": "Operating Systems"}))
-        w.writerow(c.build_row({**base, "Course_Taken": "Operating Systems"}))          # duplicate
-        w.writerow(c.build_row({**base, "Course_Taken": "Big Data Analytics", "Attention_Check_Passed": "FALSE"}))
+        w.writerow(c.build_row({**base, "Course_Taken": "Operating Systems"}))           # duplicate
+        w.writerow(c.build_row({**base, "Course_Taken": "Big Data Analytics", "GPA": ""}))  # missing GPA
     out = ex.export(str(src), str(tmp_path / "o.csv"))
-    assert list(out.columns) == ex.COLUMNS and len(ex.COLUMNS) == 32 and len(out) == 1
-    r = out.iloc[0]
-    assert r["Course_Taken"] == "CS301 - Operating Systems"
-    assert r["University_normalized"] == "National University of Sciences & Technology"
-    assert r["Causal_Eligibility_Status"] == "eligible" and r["PreTreatment_GPA_Status"] == "pre_course_cgpa_reported"
+    assert list(out.columns) == c.COGNET_COLUMNS and len(out) == 1
+    assert out.iloc[0]["Course_Taken"] == "CS301 - Operating Systems" and out.iloc[0]["Is_Real"] == "TRUE"

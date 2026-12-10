@@ -121,17 +121,11 @@ def norm_course(name: str, code: str = "") -> str:
 
 
 # ------------------------------------------------------------------ sheet schema
-COLUMNS = [
-    # CogNet-compatible core (same names as CogNet_Advisory_Data.csv)
-    "Timestamp", "Student_ID", "University", "Degree", "Year", "GPA", "Course_Taken",
-    "Visual", "Sensing", "Active", "Global", "C_vis", "C_prac", "C_struct", "Final_Grade", "Is_Real",
-    # causal-design fields
-    "Survey_Version", "Course_Code", "Term_Taken", "Instructor_Section", "Delivery_Mode", "Credit_Hours",
-    "Syllabus_URL", "GPA_Timing", "Course_Completed",
-    # raw measurements for re-scoring and audit
-    "ILS_Raw", "ILS_Act_Ref", "ILS_Sen_Int", "ILS_Vis_Ver", "ILS_Seq_Glo", "Feature_Items_Raw",
-    "Grade_Raw", "Grade_Format", "Attention_Check_Passed", "Consent", "Seconds_On_Form",
-]
+# The first 14 columns are exactly what the CogNet app reads (same names as CogNet_Advisory_Data.csv).
+COGNET_COLUMNS = ["Student_ID", "Course_Taken", "Visual", "Sensing", "Active", "Global", "GPA",
+                  "C_vis", "C_prac", "C_struct", "Final_Grade", "University", "Year", "Is_Real"]
+# Two more that the survey itself needs: profile reuse (ILS_Raw) and the CGPA-per-semester check (Term_Taken).
+COLUMNS = COGNET_COLUMNS + ["Term_Taken", "ILS_Raw"]
 
 
 def build_row(d: Dict) -> List:
@@ -140,17 +134,13 @@ def build_row(d: Dict) -> List:
 
 def validate(d: Dict) -> List[str]:
     errs = []
-    if not d.get("Consent"):
-        errs.append("Consent is required.")
-    for k in ("Student_ID", "University", "Degree", "Course_Taken", "Term_Taken"):
+    for k in ("Student_ID", "University", "Course_Taken", "Term_Taken"):
         if not str(d.get(k, "")).strip():
-            errs.append(f"{k.replace('_', ' ')} is required.")
-    if len(str(d.get("Course_Taken", "")).strip()) < 4:
+            errs.append({"Term_Taken": "Enter the semester and year you took the course."}.get(
+                k, f"{k.replace('_', ' ')} is required."))
+    if str(d.get("Course_Taken", "")).strip() and len(str(d.get("Course_Taken", "")).strip()) < 4:
         errs.append("Course name must be at least 4 characters.")
-    if d.get("GPA_Timing") != "first_semester":
-        g = d.get("GPA")
-        if g in (None, "") or not 0 <= float(g) <= 4:
-            errs.append("Enter your CGPA at the START of that semester (0-4), or tick 'first semester'.")
-    if str(d.get("Course_Completed")) != "yes":
-        errs.append("Only completed courses with a final grade can be submitted.")
+    g = d.get("GPA")
+    if g in (None, "") or not 0 <= float(g) <= 4:
+        errs.append("Enter your CGPA at the START of that semester (0-4).")
     return errs
