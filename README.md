@@ -26,7 +26,7 @@ Download the sheet (.xlsx), then:
 ```
 python scripts/export_for_cognet.py CogNet_Advisory_Data.xlsx CogNet_combined.csv --append-to CogNet_Advisory_Data.csv
 ```
-Output: exactly the 14 CogNet columns; survey rows have `Is_Real = TRUE`, existing simulated rows keep `FALSE`.
+Output: exactly the 14 CogNet columns; survey rows have `Is_Real = TRUE`.
 
 ## Tests
 `python -m pytest -q tests`
